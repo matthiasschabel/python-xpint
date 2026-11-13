@@ -292,6 +292,24 @@ def test_designated_and_undesignated_factors_do_not_cancel_semantically() -> Non
     assert " / milliliter" in str(ratio)
 
 
+@pytest.mark.parametrize(
+    ("units", "expected"),
+    [
+        ("mL[blood] / mL[tissue]", False),
+        ("mL[blood] / mL", False),
+        ("mL[blood] / mL[blood]", True),
+        ("percent", True),
+        ("dimensionless", True),
+    ],
+)
+def test_unitless_counts_designation_residue_as_a_unit(units: str, expected: bool) -> None:
+    """A designated ratio is dimensionless but, like plain Pint's ``rad``, not unitless."""
+    quantity = ureg.Quantity(1.0, units)
+
+    assert quantity.dimensionless
+    assert quantity.unitless is expected
+
+
 def test_same_designation_cancels_across_prefixes() -> None:
     ratio = mmol["O2"] / mol["O2"]
 

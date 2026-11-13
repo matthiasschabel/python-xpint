@@ -4,6 +4,14 @@ All notable public changes to xpint are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- `Quantity.unitless` counts retained designations as units:
+  `Quantity(1, "mL[blood]/mL[tissue]").unitless` is `False`, as `rad` is in
+  plain Pint, instead of Pint's `True` from a root unit container that cannot
+  see designations. Such a ratio stays `dimensionless`; a cancelled designation
+  (`mL[x]/mL[x]`) is still unitless.
+
 ## [0.1.0b5] - 2026-10-20
 
 ### Changed

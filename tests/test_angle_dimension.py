@@ -97,6 +97,13 @@ def test_plane_angle_is_a_base_dimension_and_solid_angle_derives_from_it(
     assert registry.get_dimensionality("radian/second") != registry.get_dimensionality("hertz")
 
 
+def test_an_angle_is_neither_dimensionless_nor_unitless(angle_registry: SemanticRegistry) -> None:
+    angle = angle_registry.Quantity(1.0, "rad")
+
+    assert not angle.dimensionless
+    assert not angle.unitless
+
+
 def test_the_derived_steradian_still_separates_solid_from_plane_angle(
     angle_registry: SemanticRegistry,
 ) -> None:

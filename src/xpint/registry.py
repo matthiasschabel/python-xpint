@@ -290,6 +290,18 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
 
         return self.dimensionless and not self.has_designation
 
+    @property
+    @override
+    def unitless(self) -> bool:
+        """Return whether no unit, designations included, survives reduction to root units.
+
+        Pint answers from its root unit container, which holds no designations, so
+        ``mL[blood] / mL[tissue]`` would read as unitless although its units do not
+        cancel. Like ``rad`` in plain Pint, it is dimensionless but not unitless.
+        """
+
+        return super().unitless and not self.has_designation
+
     def has_kind(self) -> bool:
         """Return whether this quantity has a semantic kind."""
 
