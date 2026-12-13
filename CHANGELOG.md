@@ -4,6 +4,8 @@ All notable public changes to xpint are documented here.
 
 ## [Unreleased]
 
+## [0.1.0b6] - 2026-12-13
+
 ### Fixed
 
 - Failed array fills keep the original units and classification. Even plain
