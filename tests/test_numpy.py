@@ -802,3 +802,228 @@ def test_classified_product_methods_fail_closed(method: str) -> None:
     arguments = (quantity,) if method == "dot" else ()
     with pytest.raises(TypeError, match=f"{method!r} has no xpint semantic propagation rule"):
         getattr(quantity, method)(*arguments)
+
+
+@pytest.mark.parametrize(
+    "units, replacement, kind", [("J", "kJ", "Energy"), ("m[x]", "cm[x]", None), ("m", "km", None)]
+)
+@pytest.mark.parametrize("readonly", [True, False])
+def test_failed_fill_preserves_state(
+    units: str, replacement: str, kind: str | None, readonly: bool
+) -> None:
+    data = np.array([1, 2], dtype=np.int64)
+    q = ureg.Quantity(data, units, kind=kind)
+    original = q.units
+    data.setflags(write=not readonly)
+    with pytest.raises(ValueError, match="read-only" if readonly else "sequence|scalar"):
+        q.fill(ureg.Quantity(3 if readonly else [3, 4], replacement, kind=kind))
+    assert q.magnitude is data
+    assert q.units == original
+    assert q.kind == kind
+    assert q.designation_signature == original.designation_signature
+    np.testing.assert_array_equal(q.to(units).magnitude, [1, 2])
+
+
+@pytest.mark.parametrize("scale", [2, 3])
+def test_plain_fill_checks_ownership(scale: int) -> None:
+    registry = SemanticRegistry()
+    other = SemanticRegistry()
+    registry.define("spanlength = 2 * meter")
+    other.define(f"spanlength = {scale} * meter")
+    q = registry.Quantity(np.array([1, 2], dtype=np.int64), "m")
+    with pytest.raises(ValueError, match="registr"):
+        q.fill(other.Quantity(1, "spanlength"))
+    assert q.units == registry.m
+    np.testing.assert_array_equal(q.magnitude, [1, 2])
+
+
+@pytest.mark.parametrize("invalid", [None, 5, m])
+def test_fill_requires_quantity_before_mutating(invalid: Any) -> None:
+    q = ureg.Quantity(np.array([1, 2], dtype=np.int64), "m")
+    with pytest.raises(TypeError, match=rf"fill.*quantity.*{type(invalid).__name__}"):
+        q.fill(invalid)
+    assert q.units == m
+    np.testing.assert_array_equal(q.magnitude, [1, 2])
+
+
+@pytest.mark.parametrize("method,fill", [("argmin", -1), ("argmax", 5)])
+def test_masked_index_fill_is_distinct_from_output(method: str, fill: int) -> None:
+    data = np.ma.array([1, 2, 3], mask=[True, False, False], dtype=np.int64)
+    q = ureg.Quantity(data, "J", kind="Energy")
+    operation = getattr(q, method)
+    assert operation(None, fill) == operation(fill_value=fill) == 0
+    out = np.array(-1, dtype=np.intp)
+    with pytest.raises(TypeError, match="output"):
+        operation(None, fill, out)
+    assert out.item() == -1
+
+
+def test_masked_argsort_supports_positional_endwith() -> None:
+    data = np.ma.array([1, 3, 2], mask=[True, False, False], dtype=np.int64)
+    q = ureg.Quantity(data, "m[x]")
+    np.testing.assert_array_equal(q.argsort(0, "stable", None, False), [0, 2, 1])
+
+
+@pytest.mark.parametrize("units,kind", [("J", "Energy"), ("m[x]", None), ("degC", None)])
+@pytest.mark.parametrize("variant", ["default", "empty", "masked", "override"])
+def test_zeros_like_metadata(units: str, kind: str | None, variant: str) -> None:
+    data = np.array([] if variant == "empty" else [1, 2], dtype=np.int64)
+    if variant == "masked":
+        data = np.ma.array(data, mask=[True, False])
+    value = ureg.Quantity(data, units, kind=kind)
+    options: dict[str, Any] = {"shape": (2, 3), "dtype": np.int32} if variant == "override" else {}
+    expected = np.zeros_like(data, **options)
+    result: Any = np.zeros_like(a=value, **options) if options else np.zeros_like(value)
+    assert isinstance(result, SemanticQuantity)
+    assert result.kind == value.kind and result.units == value.units
+    assert result.affine_role == value.affine_role
+    assert result.designation_signature == value.designation_signature
+    assert result.magnitude.dtype == expected.dtype
+    np.testing.assert_array_equal(result.magnitude, expected)
+    np.testing.assert_array_equal(
+        np.ma.getmaskarray(result.magnitude), np.ma.getmaskarray(expected)
+    )
+
+
+def test_plain_zeros_like_keeps_pint_array() -> None:
+    result = np.zeros_like(ureg.Quantity([1, 2], "m"))
+    assert isinstance(result, np.ndarray)
+    np.testing.assert_array_equal(result, [0, 0])
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "stack",
+        "concatenate",
+        "np.clip",
+        "clip",
+        "round",
+        "take",
+        "compress",
+        "conj",
+        "conjugate",
+        "argmin",
+        "argmax",
+    ],
+)
+@pytest.mark.parametrize("positional", [True, False])
+@pytest.mark.parametrize("kind", ["Energy", None])
+def test_numpy_output_guard(name: str, positional: bool, kind: str | None) -> None:
+    value = ureg.Quantity(np.array([1, 2], dtype=np.int64), "J", kind=kind)
+    shape = {"stack": (2, 2), "concatenate": (4,), "argmin": (), "argmax": ()}.get(name, (2,))
+    out = np.full(shape, -7, dtype=np.int64)
+    args: tuple[Any, ...]
+    if name in ("stack", "concatenate"):
+        operation = getattr(np, name)
+        args = ((value, value), 0)
+    elif name == "np.clip":
+        operation = np.clip
+        args = (value, value, value)
+    else:
+        operation = getattr(value, name)
+        args = {
+            "clip": (value, value),
+            "round": (0,),
+            "take": ([0, 1], None),
+            "compress": ([True, True], None),
+            "argmin": (None,),
+            "argmax": (None,),
+        }.get(name, ())
+    with pytest.raises(TypeError, match="output"):
+        if positional:
+            operation(*args, out)
+        else:
+            operation(*args, out=out)
+    np.testing.assert_array_equal(out, np.full_like(out, -7))
+
+
+@pytest.mark.parametrize("units,kind", [("J", "Energy"), ("m[x]", None), ("degC", None)])
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("astype", (np.float32,)),
+        ("compress", ([True, False], 0)),
+        ("conj", ()),
+        ("conjugate", ()),
+        ("copy", ()),
+        ("diagonal", ()),
+        ("flatten", ()),
+        ("item", (1,)),
+        ("ravel", ()),
+        ("repeat", (2,)),
+        ("reshape", (4,)),
+        ("round", (1,)),
+        ("squeeze", ()),
+        ("swapaxes", (0, 1)),
+        ("take", ([1, 0],)),
+        ("transpose", ()),
+        ("mean", (0,)),
+        ("max", (0,)),
+        ("min", (0,)),
+        ("sum", (0,)),
+    ],
+)
+def test_numpy_methods_preserve_metadata(
+    units: str, kind: str | None, name: str, args: tuple[Any, ...]
+) -> None:
+    data = np.array([[1, 2], [3, 4]], dtype=np.int64)
+    value = ureg.Quantity(data, units, kind=kind)
+    if name == "sum" and value.affine_role is AffineRole.ABSOLUTE:
+        with pytest.raises(TypeError, match="absolute temperatures"):
+            value.sum(0)
+        return
+    result = getattr(value, name)(*args)
+    assert result.units == value.units and result.kind == kind
+    assert result.affine_role == value.affine_role
+    np.testing.assert_allclose(result.magnitude, getattr(data, name)(*args), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("units,kind", [("J", "Energy"), ("m[x]", None), ("degC", None)])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "mean",
+        "nanmean",
+        "min",
+        "max",
+        "amin",
+        "amax",
+        "sum",
+        "nansum",
+        "stack",
+        "concatenate",
+        "where",
+    ],
+)
+def test_numpy_functions_preserve_metadata(units: str, kind: str | None, name: str) -> None:
+    data = np.array([[1, 2], [3, 4]], dtype=np.int64)
+    value = ureg.Quantity(data, units, kind=kind)
+
+    def apply(x: Any) -> Any:
+        func = getattr(np, name)
+        if name in ("stack", "concatenate"):
+            return func((x, x), 1)
+        if name == "where":
+            return func([True, False], x, x)
+        return func(x, axis=1)
+
+    if name in ("sum", "nansum") and value.affine_role is AffineRole.ABSOLUTE:
+        with pytest.raises(TypeError, match="absolute temperatures"):
+            apply(value)
+        return
+    result = apply(value)
+    assert result.units == value.units and result.kind == kind
+    assert result.affine_role == value.affine_role
+    np.testing.assert_allclose(result.magnitude, apply(data), rtol=0, atol=0)
+
+
+def test_designated_fill_replaces_units_through_view() -> None:
+    data = np.array([1, 2, 3], dtype=np.int64)
+    view = data[::2]
+    q = ureg.Quantity(view, "m[x]")
+    q.fill(ureg.Quantity(3, "cm[x]"))
+    assert q.magnitude is view
+    np.testing.assert_array_equal(data, [3, 2, 3])
+    assert str(q.units) == str(ureg.cm["x"])
+    np.testing.assert_allclose(q.m_as("m[x]"), [0.03, 0.03], rtol=1e-15, atol=0)

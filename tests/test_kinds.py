@@ -463,3 +463,15 @@ def test_spectroscopy_conversion_requires_explicit_kind_removal(inplace: bool) -
     assert plain.magnitude == pytest.approx(expected.magnitude, rel=1e-15, abs=0.0)
     assert plain.kind is None
     assert not source.is_compatible_with("eV", "spectroscopy")
+
+
+def test_unclassified_zero_hash_matches_numeric_zero() -> None:
+    zero = ureg.Quantity(0, "m")
+    assert zero == 0 and operator.eq(0, zero)
+    assert hash(zero) == hash(0)
+    lookup: dict[object, str] = {zero: "length"}
+    assert lookup[0] == "length"
+    lookup = {0: "number"}
+    assert lookup[zero] == "number"
+    assert zero.as_kind("Length") != 0
+    assert zero.with_designation("x") != 0

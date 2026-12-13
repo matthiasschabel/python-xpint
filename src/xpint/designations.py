@@ -167,9 +167,8 @@ def factors_from_units(units: UnitsContainer) -> _SemanticFactors:
     )
 
 
-def designation_signature(factors: _SemanticFactors) -> DesignationSignature:
-    """Reduce semantic factors to their canonical designation signature."""
-
+def _designation_contributions(factors: _SemanticFactors) -> dict[tuple[str, str], Fraction]:
+    """Retain zero totals so factor algebra can strip cancelled labels."""
     contributions: dict[tuple[str, str], Fraction] = {}
     for factor in factors:
         if factor.designation is None:
@@ -180,7 +179,13 @@ def designation_signature(factors: _SemanticFactors) -> DesignationSignature:
         contributions[key] = contributions.get(key, Fraction()) + (
             factor.exponent * factor.designation_power
         )
+    return contributions
 
+
+def designation_signature(factors: _SemanticFactors) -> DesignationSignature:
+    """Reduce semantic factors to their canonical designation signature."""
+
+    contributions = _designation_contributions(factors)
     return tuple(
         DesignationTerm(dimension, designation, exponent)
         for (dimension, designation), exponent in sorted(contributions.items())
@@ -204,17 +209,7 @@ def _merge_factors(factors: _SemanticFactors) -> _SemanticFactors:
 
 
 def _strip_cancelled_designations(factors: _SemanticFactors) -> _SemanticFactors:
-    contributions: dict[tuple[str, str], Fraction] = {}
-    for factor in factors:
-        if factor.designation is None:
-            continue
-        assert factor.designated_dimension is not None
-        assert factor.designation_power is not None
-        key = (factor.designated_dimension, factor.designation)
-        contributions[key] = contributions.get(key, Fraction()) + (
-            factor.exponent * factor.designation_power
-        )
-
+    contributions = _designation_contributions(factors)
     cancelled = {key for key, exponent in contributions.items() if not exponent}
     if not cancelled:
         return factors
@@ -243,9 +238,9 @@ def combine_factors(
 ) -> _SemanticFactors:
     """Multiply or divide two semantic factor expressions."""
 
-    sign = -1 if divide else 1
-    combined = left + tuple(replace(factor, exponent=sign * factor.exponent) for factor in right)
-    return _strip_cancelled_designations(_merge_factors(combined))
+    if divide:
+        right = tuple(replace(factor, exponent=-factor.exponent) for factor in right)
+    return _strip_cancelled_designations(_merge_factors(left + right))
 
 
 def power_factors(factors: _SemanticFactors, exponent: Any) -> _SemanticFactors:

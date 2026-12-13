@@ -11,6 +11,8 @@ from pint import registry_helpers
 from pint.compat import np  # type: ignore[attr-defined]
 from pint.util import UnitsContainer, pi_theorem
 
+from .designations import _DESIGNATION_TOKEN
+
 
 def _require_plain(registry: Any, value: Any, operation: str) -> None:
     registry._require_owned(value, name=f"{operation} input")
@@ -63,6 +65,18 @@ def _wraps(
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     argument_specs = args if isinstance(args, (list, tuple)) else (args,)
     return_specs = ret if isinstance(ret, (list, tuple)) else (ret,)
+    for spec in (*argument_specs, *return_specs):
+        # A bracket immediately after a unit starts a label, unlike [length]
+        # or Pint's relative declarations such as =A**2.
+        if (
+            isinstance(spec, str)
+            and "[" in spec
+            and any(
+                token.lastgroup == "unit" and spec.startswith("[", token.end())
+                for token in _DESIGNATION_TOKEN.finditer(spec)
+            )
+        ):
+            raise TypeError("wraps cannot represent designations; use plain unit declarations")
     for spec in argument_specs:
         _require_plain_unit_spec(registry, spec, "wraps")
     for spec in return_specs:

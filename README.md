@@ -116,7 +116,9 @@ unit, such as the substance in `mmol["O2"] / L`:
   to `ito()`, compact and preferred conversions, construction from another
   quantity, and registry `convert()`.
 - `m_as()` returns a bare number, so it does not adopt designations: the target
-  must name them. `oxygen.m_as(mol["O2"] / L)` is `0.005`, while
+  must name the complete signature even when a Pint context changes dimensions.
+  If the physical conversion fails, its error takes precedence.
+  `oxygen.m_as(mol["O2"] / L)` is `0.005`, while
   `oxygen.m_as("mol/L")` raises `TypeError`. Mismatches that survive physical
   cancellation are caught too: a gadoteridol relaxivity times a gadobutrol
   concentration cannot be read with `.m_as(1 / s)`. `.magnitude` remains Pint's
@@ -175,6 +177,10 @@ Thermodynamic temperatures have one of three roles:
 
 - The role survives conversion: `(20 * degC).to(K)` is an absolute temperature
   of kind `Temperature`, so adding Generic `5 * K` to it is rejected.
+- Adding a difference to a point uses the point's scale in either order.
+  A difference such as `20 * degC - 10 * degC` can be labeled in `delta_degC`.
+  Intrinsically absolute units such as `degC` cannot carry a designation.
+  To convert labeled Kelvin to Celsius, remove the label with `as_undesignated()` first.
 - Absolute temperatures reject multiplication, division, powers, negation, and
   `abs()`. To use ratio-scale algebra, convert to Kelvin and remove the role:
   `(20 * degC).to(K).as_unkinded() ** 4`.
@@ -295,11 +301,24 @@ anything outside it raises rather than silently dropping metadata:
   temperature differences; `diff(n=0)` returns the input unchanged.
 - `argmax`, `argmin`, `argsort`, and `nonzero` return plain indices.
 - `clip()` keeps the input's classification and allows an unkinded bound.
-- Reductions validate `out` and `initial` whether passed by position or keyword.
-  A quantity `initial` must match the input's semantic state.
+- Supported NumPy functions and methods reject output buffers passed by position
+  or keyword. Reductions check a quantity `initial` against the input's semantic
+  state in either form.
+- For classified inputs, `zeros_like` applies NumPy's shape, dtype, and mask
+  rules to the magnitude and keeps the original units and classification.
 - Undefined operations, discrete arithmetic such as modulo, `dot`, `prod`, and
   implicit conversion to `ndarray` (including `np.asarray`) raise. Use
   `.magnitude` when you intend to leave xpint's checks.
+
+Successful `fill()` writes the source quantity's magnitude and adopts its units.
+An unclassified object array can also take a same-registry `Measurement`
+and retain its uncertainty. Bare values raise `TypeError`.
+Foreign registries are rejected and a failed write leaves the units unchanged.
+Assigning an absolute temperature to an element or slice converts it to the
+array's scale. These assignments and in-place temperature shifts reject masks
+the destination cannot store. For ordinary quantities and temperature
+differences, Pint's indexed assignment into an unmasked `ndarray` can silently
+drop the incoming mask. Use a masked destination or check the source mask first.
 
 In-place powers, unit conversions (`ito()`), temperature-role addition and
 subtraction, and classified in-place multiplication and division stage a
@@ -313,7 +332,8 @@ array partly updated. The staging covers NumPy arrays only. Classified quantitie
 ### Other array libraries
 
 - Masked arrays: `filled()` and `compressed()` preserve classified values and,
-  in an angle-dimension registry, angles.
+  in an angle-dimension registry, angles. Masked index methods retain NumPy's
+  positional options, including `fill_value` before `out` in `argmin` and `argmax`.
 - Dask: `compute()`, `persist()`, and `rechunk()` preserve metadata; classified
   `map_blocks()` raises because the callback could change values or dimensions.
 - xarray: reductions, concatenation, `where`, transpose and indexing, Dask-backed
@@ -326,8 +346,15 @@ array partly updated. The staging covers NumPy arrays only. Classified quantitie
 
 ### Comparison and hashing
 
-Scalar quantities can be dictionary keys. Hashes include the registry and the
-semantic state, so equal values hash equally; arrays are unhashable.
+Scalar quantities can be dictionary keys. A unit compares to a quantity as
+one of that unit in either order. Two units still compare structurally.
+Hashes use physical dimensions, base magnitude, registry, and semantic state.
+Plain dimensionless quantities and unclassified zeros hash like the numbers
+they equal. For example, `0 * m` and `0` address the same dictionary entry.
+Convert floating-point quantities to a common scale before using them as keys.
+Pint can compare `1 inch` and `2.54 cm` as equal even when rounding in base
+units gives them different hashes. Comparing `1 m` with its conversion to feet
+can even give different answers depending on operand order. Arrays are unhashable.
 `is_compatible_with()` has two meanings. With a unit or unit string it asks
 whether converting to that unit would be accepted, so
 `(20 * degC).is_compatible_with(K)` is true while `K.is_compatible_with(degC)` is
@@ -346,7 +373,8 @@ designated values rather than drop their labels.
 
 ### Pickling
 
-Quantities and units from any registry can be pickled. A pickle records its
+Quantities and units from any registry can be pickled. Fractional unit powers
+retain their original precision. A pickle records its
 angle mode, and unpickling reconstructs against
 `xpint.get_application_registry(angle_dimension=...)` for that mode: by default
 the registry behind `xpint.units`, or a shared
@@ -368,7 +396,9 @@ representations cannot hold; remove them explicitly first.
 - `ureg.wraps(...)` converts arguments to magnitudes for a numerical function.
   Converted arguments must be unclassified, including the implicit roles of
   Celsius and delta units; return units may construct those roles but cannot
-  carry designations. With a fixed parameter list, a `None` argument
+  carry designations. Designated strings such as `"m[x]"` raise `TypeError`
+  in both argument and return declarations. Relative expressions such as
+  `"=A**2"` follow Pint. With a fixed parameter list, a `None` argument
   specification passes the value through unchanged, metadata included.
 - Use fixed parameter lists with both. Pint 0.25.3 binds variadic and
   keyword-only parameters incorrectly

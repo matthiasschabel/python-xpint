@@ -2,6 +2,21 @@
 
 from types import MappingProxyType
 
+# Zero-based positions including the array itself for both functions and
+# methods. Several ndarray builtins and concatenate have no Python signature.
+_NUMPY_OUTPUT_POSITIONS = MappingProxyType(
+    {
+        "stack": 2,
+        "concatenate": 2,
+        "round": 2,
+        "take": 3,
+        "compress": 3,
+        "clip": 3,
+        "conj": 1,
+        "conjugate": 1,
+    }
+)
+
 _NUMPY_METHOD_PRESERVING = frozenset(
     {
         "astype",

@@ -346,3 +346,14 @@ def test_wraps_rejects_classified_keyword_only_default_after_variadic() -> None:
     with pytest.raises(TypeError, match="cannot represent classified"):
         collect(1, registry.Quantity(200, "centimeter"))
     assert not called
+
+
+@pytest.mark.parametrize("spec", ["m[x]", "mmol[blood=sample]/L", "m[x]/m[x]"])
+@pytest.mark.parametrize("returned", [False, True])
+def test_wraps_rejects_designated_strings_before_decoration(spec: str, returned: bool) -> None:
+    registry = SemanticRegistry()
+    with pytest.raises(TypeError, match="designat"):
+        if returned:
+            registry.wraps(("m", spec), None)
+        else:
+            registry.wraps(None, spec)

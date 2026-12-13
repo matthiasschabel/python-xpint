@@ -6,6 +6,23 @@ All notable public changes to xpint are documented here.
 
 ### Fixed
 
+- Failed array fills keep the original units and classification. Even plain
+  fills reject values from another registry. Invalid fill sources raise
+  `TypeError` instead of exposing an internal attribute error.
+- Temperature sums and differences display the result scale in either operand
+  order. Converting labeled Kelvin to an intrinsically absolute unit now raises
+  `TypeError`. Absolute temperature assignment converts offset scales, and
+  in-place shifts preserve masks or reject the write.
+- `m_as()` parses designated targets once and requires an explicit matching
+  signature even across a Pint context conversion.
+- Pickling units and quantities preserves fractional physical exponents.
+- Classified `np.zeros_like` results retain units and metadata. Supported
+  NumPy calls reject positional output buffers just like keyword buffers
+  while preserving masked-array methods' positional fill values.
+- Unit and quantity comparisons agree in both orders. Equal quantities hash
+  consistently across dimensionless angle factors and unclassified zero
+  hashes like numeric zero.
+- `wraps` rejects designated argument and return strings with `TypeError`.
 - `Quantity.unitless` counts retained designations as units:
   `Quantity(1, "mL[blood]/mL[tissue]").unitless` is `False`, as `rad` is in
   plain Pint, instead of Pint's `True` from a root unit container that cannot

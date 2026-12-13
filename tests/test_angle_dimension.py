@@ -594,3 +594,29 @@ def test_trigonometry_still_separates_kinds_from_designations(
     designated = 1.0 * registry.Unit("meter")["arc"] / registry.Unit("meter")["radius"]
     with pytest.raises(TypeError, match="retained factor designations"):
         np.sin(designated)
+
+
+@pytest.mark.parametrize(
+    "units, target, kind",
+    [
+        ("rad/s", "Hz", "AngularVelocity"),
+        ("mrad/s", "mHz", "AngularVelocity"),
+        ("m[x] * rad", "cm[x]", None),
+        ("m * sr", "cm", None),
+    ],
+)
+def test_equal_quantities_hash_across_dimensionless_factors(
+    units: str, target: str, kind: str | None
+) -> None:
+    x = default_ureg.Quantity(1, units, kind=kind)
+    y = x.to(target)
+    assert x == y and y == x
+    assert hash(x) == hash(y)
+    assert {x: "ok"}[y] == {y: "ok"}[x] == "ok"
+
+
+def test_hash_distinguishes_physical_angle(angle_registry: SemanticRegistry) -> None:
+    x = angle_registry.Quantity(1, "rad/s")
+    y = angle_registry.Quantity(1, "Hz")
+    assert x != y and y != x
+    assert len({x, y}) == 2

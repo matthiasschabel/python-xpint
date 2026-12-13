@@ -149,8 +149,9 @@ any power or cancellation. No units or auxiliary dimensions are registered.
 
 - Unit parsing uses Pint's `ParserHelper` for products, division, and powers,
   with Pint's float exponents (see exponent identity below).
-  Parsed factors are reconstructed with the existing designation algebra;
-  physical units stay separate from semantic factors even when they cancel.
+  The parser accumulates physical units separately and merges independent
+  label groups once. Repeated labels combine in parse order so a cancelled
+  label stays removed if a later factor uses it again.
   Compound offset-to-delta normalization follows Pint's `as_delta` rule.
 - Expression parsing injects designated quantities through Pint's existing
   `**values` mechanism and delegates arithmetic to Pint/xpint. Expression
@@ -271,16 +272,30 @@ a dimensionless quantity; neither operation guesses a unit. See the executable
 
 ## Ownership, mutation, and serialization
 
-Quantities carry their own metadata; immutable unit factors and signatures can
-be shared. In-place NumPy operations stage values and candidate metadata before
-committing, preserving aliases, dtype/casting behavior, and failure state.
-Classified multiplication/division also stage automatic reduction with the
-resulting semantics. This costs a full-size temporary buffer, sometimes a second
-for reduction; it is not a constant-memory or performance-neutral guarantee.
-Other duck-array backends retain Pint's mutation behavior.
+Quantities carry their own metadata and can share immutable unit factors and
+signatures. NumPy in-place powers, `ito()`, affine addition and subtraction,
+and classified multiplication and division stage results before committing.
+Staging preserves aliases and casting rules and includes automatic reduction.
+It costs one or sometimes two full-size buffers. Affine writes transfer both
+data and mask, rejecting a mask the destination cannot represent. Ordinary
+kinded `+=` writes through Pint and may partially update on floating-point
+failure. Other duck arrays retain Pint's mutation behavior.
 
-Pickles store values, units, classification, factors, and angle mode, not whole
-registry definitions. Values from any semantic registry can be serialized;
+`fill()` validates ownership and replacement metadata before writing the
+magnitude and publishes the new units only after success. Absolute temperature
+assignment converts to the destination scale before indexing. Affine arithmetic
+uses the point's factors for shifts and the delta unit's factors for differences.
+An intrinsically absolute unit cannot adopt a designation.
+
+NumPy dispatch checks positional and keyword outputs before delegation.
+Index operations return bare indices. Pint supplies physical units for
+reductions and composition, and xpint attaches the input semantics except
+that variances square designation powers and drop kinds. Classified
+`zeros_like` wraps NumPy's magnitude result explicitly.
+
+Pickles store values, units, classification, factors, and angle mode. Loading
+validates unit names in the selected registry and reuses the original exponent
+mapping to avoid rounding powers through display text. Values from any semantic registry can be serialized;
 reconstruction uses `xpint.get_application_registry(angle_dimension=...)` for the
 pickle's recorded angle mode. Each mode has its own slot, because a process may
 hold both kinds of pickle; one slot made selecting an angle registry strand every
@@ -294,9 +309,12 @@ interchange schema.
 `.magnitude`, `m_as()` after explicit conversion, and physical registry conversion
 are deliberate extraction boundaries. `m_as()` is the checked one: a designated value
 needs a target naming the same designations, because a plain target would otherwise
-adopt them and return a number nobody checked. Plain tuple and timedelta adapters reject
-semantic state they cannot encode. Scalar hashing includes semantic state and
-registry ownership; arrays remain unhashable. Mixed comparison with ordinary
+adopt them and return a number nobody checked. For a mismatched signature
+across dimensions, Pint first determines whether physical conversion is possible
+in the active context. Plain tuple and timedelta adapters reject semantic state
+they cannot encode. Scalar hashing uses dimensionality so a dimensionless
+radian cannot change the hash. Plain numeric equivalents, including unclassified
+zero, use numeric hashes. Arrays remain unhashable. Mixed comparison with ordinary
 Pint has an [inherited asymmetry](compatibility.md#comparison-and-extraction).
 
 ## Alternatives retained as rationale

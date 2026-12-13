@@ -132,6 +132,18 @@ def test_explicit_uncertainty_quantity_uses_normal_kind_propagation() -> None:
     assert result.magnitude.nominal_value == pytest.approx(2.5, rel=1e-15, abs=0)
 
 
+def test_plain_measurement_fill_preserves_uncertainty() -> None:
+    u = SemanticRegistry()
+    data = np.empty(2, dtype=object)
+    target = u.Quantity(data, "m")
+    source = u.Measurement(2, 0.1, "cm")
+    target.fill(source)
+    assert target.units == u.cm
+    assert target.magnitude is data
+    # Both entries must retain the same correlated measurement.
+    assert all(item is source.magnitude for item in data)
+
+
 def test_plain_measurements_remain_dictionary_keys() -> None:
     u = SemanticRegistry()
     measurement = u.Measurement(5, 0.1, "mol")

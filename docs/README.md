@@ -14,6 +14,7 @@ Maintainer documents are organized by purpose:
 | [Future work](dev/future_work.md) | Unsupported capabilities, prerequisites, and unresolved design questions |
 | [Upstream Pint](dev/upstream_pint.md) | Pending contributions and dependency adoption conditions |
 | [Validation](dev/validation.md) | Release validation results, conformance contract, and benchmark procedure |
+| [Semantic audit](dev/validation.md#semantic-audit-at-24cfecc) | Findings, proposed regression cases and benchmark results at `24cfecc` |
 | [Release checklist](dev/release_checklist.md) | Release gates, publishing steps, and verification commands |
 
 The `docs/` tree is excluded from wheel and sdist. The visual overview is published

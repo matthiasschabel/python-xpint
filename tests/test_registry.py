@@ -1476,3 +1476,29 @@ def test_unit_conversion_adapters_preserve_or_reject_designations() -> None:
     assert oxygen.from_(5, strict=False).designation_signature == value.designation_signature
     with pytest.raises(TypeError, match="different factor designations"):
         oxygen.compare(ureg.mole["CO2"], operator.lt)
+
+
+@pytest.mark.parametrize("unit_only", [False, True])
+@pytest.mark.parametrize("units", ["m", "m[x]"])
+@pytest.mark.parametrize("ufunc", [False, True])
+def test_pickle_preserves_physical_power(unit_only: bool, units: str, ufunc: bool) -> None:
+    from xpint import get_application_registry
+
+    registry = get_application_registry()
+    q = registry.Quantity(27, units)
+    rooted: Any = np.cbrt(q) if ufunc else q ** (1 / 3)
+    value = rooted.units if unit_only else rooted
+    restored = pickle.loads(pickle.dumps(value))
+    assert restored.dimensionality == value.dimensionality
+    assert restored.designation_signature == value.designation_signature
+    assert restored == value
+    quantity = registry.Quantity(1, restored) if unit_only else restored
+    assert quantity.to(rooted.units) == quantity
+
+
+def test_parsed_designations_cancel_before_same_label_reappears() -> None:
+    parsed = ureg.Unit("m[x]/cm[x]*km[x]")
+    expected = m["x"] / ureg.cm["x"] * ureg.km["x"]
+    assert str(parsed) == str(expected)
+    assert parsed == expected
+    assert ureg.Unit(str(parsed)) == parsed

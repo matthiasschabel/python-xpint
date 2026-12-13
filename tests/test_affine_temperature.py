@@ -502,3 +502,111 @@ def test_absolute_hashes_match_after_conversion_to_kelvin() -> None:
     assert celsius == kelvin
     assert hash(celsius) == hash(kelvin)
     assert {celsius: "room"}[kelvin] == "room"
+
+
+@pytest.mark.parametrize("inplace", [False, True])
+def test_affine_result_factors_follow_output_scale(inplace: bool) -> None:
+    delta = ureg.Quantity([9.0], "delta_degF[bath]")
+    point = ureg.Quantity([300.0], "K[bath]", kind="Temperature")
+    expected = point + delta
+    if inplace:
+        delta += point
+    else:
+        delta = delta + point
+    # One Fahrenheit scale conversion.
+    np.testing.assert_allclose(delta.m_as("K[bath]"), [305], atol=1e-12, rtol=0)
+    assert str(delta.units) == str(expected.units) == str(point.units)
+    assert ureg.Unit(str(delta.units)) == delta.units
+
+    warm = ureg.Quantity([20.0], "degC")
+    cool = ureg.Quantity([10.0], "degC")
+    if inplace:
+        warm -= cool
+    else:
+        warm = warm - cool
+    labeled = warm.with_designation("bath")
+    assert str(labeled.units) == str(ureg.delta_degC["bath"])
+    assert ureg.Unit(str(labeled.units)) == labeled.units
+
+
+@pytest.mark.parametrize("method", ["to", "ito"])
+@pytest.mark.parametrize("target", ["degC", "degR"])
+@pytest.mark.parametrize(
+    "kind,message",
+    [
+        (None, "Generic Kelvin"),
+        ("TemperatureDifference", "Delta.*Absolute"),
+        ("Temperature", "cannot carry designations.*as_undesignated"),
+    ],
+)
+def test_affine_conversion_cannot_label_absolute_scale(
+    method: str, target: str, kind: str | None, message: str
+) -> None:
+    value = ureg.Quantity([300.0], "K[bath]", kind=kind)
+    with pytest.raises(TypeError, match=message):
+        getattr(value, method)(target)
+    assert value.units == K["bath"]
+    assert value.kind == kind
+    np.testing.assert_allclose(value.magnitude, [300], rtol=0, atol=0)
+
+
+def test_labeled_conversion_to_absolute_scale_checks_dimensions_first() -> None:
+    with pytest.raises(pint.DimensionalityError):
+        (1 * m["bath"]).to(degC)
+
+
+@pytest.mark.parametrize("subtract", [False, True])
+def test_masked_affine_update_preserves_data_and_mask(subtract: bool) -> None:
+    data = np.ma.array([10, 20, 30], mask=[False, False, True], dtype=np.float64)
+    x = ureg.Quantity(data[:2], "degC")
+    alias = x.magnitude
+    y = ureg.Quantity(np.ma.array([1, 2], mask=[False, True], dtype=np.float64), "delta_degC")
+    expected = x - y if subtract else x + y
+    if subtract:
+        x -= y
+    else:
+        x += y
+    assert x.magnitude is alias
+    np.testing.assert_array_equal(np.ma.getmaskarray(data)[:2], expected.magnitude.mask)
+    np.testing.assert_allclose(data.data[:2], expected.magnitude.data, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("readonly_mask", [True, False])
+def test_affine_update_rejects_unrepresentable_mask(readonly_mask: bool) -> None:
+    data: Any = np.array([10, 20], dtype=np.float64)
+    if readonly_mask:
+        data = np.ma.array(data, mask=[False, False])
+        np.ma.getmask(data).setflags(write=False)
+    x = ureg.Quantity(data, "degC")
+    y = ureg.Quantity(np.ma.array([1, 2], mask=[False, True], dtype=np.float64), "delta_degC")
+    with pytest.raises(ValueError, match="mask"):
+        x += y
+    assert x.units == degC
+    np.testing.assert_allclose(data, [10, 20], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("units,source,freezing", [(degC, degF, 0), (degF, degC, 32)])
+def test_offset_assignment_matches_conversion(units: Any, source: Any, freezing: int) -> None:
+    data = np.ma.array([20, 21, 22], mask=False, dtype=np.float64)
+    x = ureg.Quantity(data, units)
+    x[0] = ureg.Quantity(32 - freezing, source)
+    # Subtracting offsets near freezing loses several decimal places.
+    np.testing.assert_allclose(data[0], freezing, atol=1e-12, rtol=0)
+    values = ureg.Quantity(np.ma.array([40, 50], mask=[False, True], dtype=np.float64), source)
+    x[1:] = values
+    np.testing.assert_array_equal(data.mask, [False, False, True])
+    np.testing.assert_allclose(data[1], values.to(units).magnitude[0], atol=1e-12, rtol=0)
+    with pytest.raises(TypeError, match="affine roles"):
+        x[0] = 2 * delta_degC
+
+
+def test_offset_assignment_converts_before_writing_plain_array() -> None:
+    data = np.array([20.0], dtype=np.float64)
+    x = ureg.Quantity(data, degC)
+    x[0] = ureg.Quantity(32, degF)
+    # Offset subtraction at freezing leaves a small floating residual.
+    np.testing.assert_allclose(data, [0], atol=1e-12, rtol=0)
+    before = data.copy()
+    with pytest.raises(ValueError, match="masked"):
+        x[:] = ureg.Quantity(np.ma.array([50.0], mask=[True]), degF)
+    np.testing.assert_allclose(data, before, atol=0, rtol=0)

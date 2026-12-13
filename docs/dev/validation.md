@@ -1,8 +1,8 @@
 # Validation and regression evidence
 
 **Status:** Active
-**Last updated:** 2026-10-20
-**Scope:** Release validation results, the language-neutral conformance contract, and benchmark procedure.
+**Last updated:** 2026-12-12
+**Scope:** Release validation, semantic audit findings, language-neutral conformance and benchmarks.
 
 ## Context
 
@@ -101,6 +101,181 @@ What the release checks establish:
   the skip count in release runs; it should be zero.
 - Inside pytest, `XPINT_REQUIRE_WHEEL=1` asserts that `xpint` was imported from
   site-packages, so a path override cannot test the source tree by accident.
+
+### Semantic audit at 24cfecc
+
+On 2026-12-12, the audit compared the documented beta contracts with installed
+wheels built from [24cfecc](https://github.com/matthiasschabel/python-xpint/commit/24cfeccb9996dfbe76eb661359ab4f9ac69ee00d).
+The numbered findings describe that revision. The follow-up below records
+the fixes and the remaining limitations.
+
+- On macOS arm64 with Python 3.12.12, Pint 0.25.3 and NumPy 2.5.2, all 1,083
+  existing tests passed with 92.52% combined statement and branch coverage.
+  Ruff lint and format checks, strict mypy, Twine and the minimal wheel check passed.
+- All [19 proposed regression cases](../../tests/audit_24cfecc.py) failed on
+  Python 3.12.12, 3.13.14 and free-threaded 3.14.6 with the same Pint and
+  NumPy versions. Only these cases ran on the latter two builds. Cases 11
+  and 12 below propose improved behavior for calls that already raise.
+- The probes cover selected public operations. They do not establish compatibility
+  with arbitrary backends, custom contexts or a MATLAB implementation.
+
+Run the original cases explicitly from the repository root to compare a
+checkout with the audit baseline. Their filename keeps this historical
+snapshot outside default pytest discovery.
+
+```bash
+uv run pytest -o addopts= -q tests/audit_24cfecc.py
+```
+
+#### Follow-up verification · 2026-12-12
+
+The unreleased fixes cover all twelve findings. Routine regression coverage
+now lives in the [NumPy](../../tests/test_numpy.py),
+[temperature](../../tests/test_affine_temperature.py),
+[designation](../../tests/test_designations.py), [registry](../../tests/test_registry.py),
+[angle](../../tests/test_angle_dimension.py), [kind](../../tests/test_kinds.py)
+and [adapter](../../tests/test_adapters.py) suites.
+
+- The installed wheel passed 1,290 tests on macOS arm64 with Python 3.12.12,
+  Pint 0.25.3 and NumPy 2.5.2. Combined statement and branch coverage reached
+  93.08%. Ruff, strict mypy, Twine and the minimal installation checks passed.
+- All 19 original audit cases passed against that wheel on Python 3.12.12,
+  3.13.14 and free-threaded 3.14.6. The wheel SHA-256 was
+  `14ffc1bef8967ecdf5d42ebd62140b04bc37b0d6a42d6e6f2e972fb5af5c8f09`.
+- The review found no blocking issues. Follow-up tests confirmed that
+  `Quantity.clip` rejects positional and keyword output buffers before writing
+  and that labeled Kelvin conversions diagnose incompatible temperature roles.
+  Pint's [mixed-scale comparisons](../compatibility.md#comparison-and-extraction)
+  remain unchanged. Ordinary and delta indexed assignments into unmasked arrays
+  can still drop input masks, as described in the [README](../../README.md#numpy-arrays).
+- All 85 semantic safety benchmarks completed. In the same local development
+  environment, median designated `m_as` time fell from 100.6 to 50.5 µs
+  across five batches of 500 calls. Profiling 1,000 calls counted 1,000 xpint
+  target parses, down from 2,000. Parsing a product of 64 separately labeled
+  metres fell from 4.44 to 1.37 ms per call across three batches of ten.
+  These local timings are workload-specific.
+
+#### QA review · 2026-12-12
+
+- **Problem** — Comparing the candidate with `24cfecc` exposed two regressions.
+  Plain `Measurement` fills tried to read quantity-only metadata. Masked array
+  methods inherited the top-level NumPy signatures, which misidentified a
+  positional fill value as an output buffer and rejected valid sort options.
+  Invalid fill sources also leaked attribute errors.
+- **Resolution** — Normalize fill inputs through the existing quantity and
+  measurement checks before mutating the destination. Bind masked methods
+  against their own signatures so that positional options work and output
+  buffers still reject before a write. Seven regression cases failed on the
+  candidate and passed after correction.
+- **Files affected** — `src/xpint/registry.py`, `tests/test_measurement.py`,
+  `tests/test_numpy.py`, `README.md`, `CHANGELOG.md` and this validation record.
+- **Reviewed by** — Codex (GPT-6).
+
+The revised wheel passed all 1,297 routine tests and all 19 original audit
+cases on macOS arm64 with Python 3.12.12, 3.13.14 and free-threaded 3.14.6,
+Pint 0.25.3 and NumPy 2.5.2. Each full run reached 93.30% combined coverage.
+The wheel SHA-256 was
+`e9f24f25e5e64e8ad4c3bba46b14a1d62a7e39484bc679fa81d507802f7466ae`.
+Ruff, strict mypy, Twine and the minimal installation check passed. The
+wheel and sdist excluded the audit evidence and local review logs.
+
+#### Original findings at 24cfecc
+
+In the examples, `u` is a `SemanticRegistry` and `Q` is `u.Quantity`.
+Line references refer to `src/xpint/registry.py` at the audited revision
+unless otherwise indicated.
+
+#### High priority · Silent changes and lost safeguards
+
+##### 1. A rejected fill can rescale existing data · lines 1793–1814
+
+Filling a read-only Energy array containing [1, 2] J with 3 kJ raises ValueError. The original array now claims to contain [1, 2] kJ. Reading it back in joules returns [1000, 2000]. A nonscalar fill also fails after changing units, leaving designated text inconsistent with physical conversion.
+
+Pint replaces the unit container before the magnitude write. xpint refreshes the other fields only on success. Validate the replacement and prepare metadata first, fill the magnitude, then commit units, factors, kind and dimensionality together. Preserve Pint's unit replacement on successful fills. Check rejected writes against a snapshot of magnitudes, aliases, units and designations.
+
+##### 2. A plain fill accepts foreign definitions · lines 1794–1800
+
+The receiving registry defined a unit as 2 m and the source registry defined it as 3 m. Filling with one source unit silently yielded 2 m per element. The unclassified path skips registry ownership checks. Check ownership before branching on classification. Reject foreign sources even when their definitions currently agree.
+
+##### 3. Temperature arithmetic can display the wrong unit · lines 499–513, 707–726, 1122–1139
+
+Adding `9 delta_degF[bath]` on the left to an absolute `300 K[bath]` on the right yields the correct physical 305 K. Its printed unit is `delta_degree_Fahrenheit[bath]`. Reversing the operands gives `kelvin[bath]`. Labeling the result of 20 °C minus 10 °C similarly prints an absolute Celsius unit. Such text can mislead a reader or fail on import.
+
+The common result helper inherits the left factors even when the output scale changes. Use the absolute operand's factors for Delta + Absolute and rebuild the difference factors on Absolute − Absolute. Follow the existing `np.diff` approach. Check both operand orders, later labeling, in-place variants and text round trips.
+
+Converting a labeled absolute Kelvin value to Celsius also produces `degree_Celsius[bath]`, which the parser forbids. The fallback after failed designation adoption can manufacture this representation. Given the current ban on designated absolute units, reject that target explicitly or define a reversible representation before permitting it.
+
+##### 4. In-place temperature arithmetic loses masks · lines 830–850
+
+For Celsius [10, 20] and a delta [1, masked], ordinary addition gives [11, masked]. In-place addition gives [11, 20]. Subtraction has the same issue. The staged `np.copyto` transfers the data while ignoring the computed mask. Preserve data and mask together, including any new mask on the right. Reject an unrepresentable result before mutation. Test against the out-of-place result and inspect mask and values independently.
+
+##### 5. Checked extraction can discard a designation · lines 1191–1217
+
+Inside `with u.context("sp")`, `Q(500, "nm[light]").m_as("Hz")` returns approximately 5.996 × 10¹⁴. The corresponding `to("Hz")` still has a designation. The plain-target guard only runs for identical dimensionalities. A working context bypasses it.
+
+Preserve the original target before adoption. For different dimensions, allow physical conversion to raise the appropriate error if impossible. If it succeeds, require the explicit matching signature before returning a number. Test inactive and active contexts, mismatched labels and ordinary physical incompatibility. Reuse the resolved target as described under performance.
+
+##### 6. Pickling changes fractional dimensions · lines 3305–3309, 3340–3344
+
+Both reconstruction functions format the saved physical container as text. A floating exponent of 1/3 becomes 0.333333 after a pickle round trip, even with the same application registry. The restored quantity cannot convert to the original unit. Its designation can still display 1/3. This also affects ordinary units and results of `np.cbrt`.
+
+Validate each unit name against the selected registry and reconstruct from the original name/exponent mapping, retaining exponent types and precision. Keep unknown-unit diagnostics and mode selection. Check exact dimensional structures, equality and conversion after round trips.
+
+##### 7. NumPy zeros_like drops every unit and classification · lines 2156–2164
+
+For Energy, designated metres and absolute Celsius, `np.zeros_like(q)` returns an ndarray. The current branch only attaches state if Pint already returned a quantity. Pint 0.25.3 returns a bare array here. For classified inputs, create zeros from the magnitude and explicitly reconstruct the result with the source units and state. Test dtype and shape overrides, zero-length inputs and masked arrays. Preserve the ordinary Pint path.
+
+#### Medium priority · Equality, output handling and incomplete operations
+
+##### 8. Unit and quantity equality depends on order · lines 1375–1406, 2395–2410
+
+For `x = Q(1, "m[x]")`, `x.units == x` is true and `x == x.units` is false. The same happens with ordinary metres. Dictionary lookups can depend on which object was stored. The quantity comparison creates a normalized quantity for semantic checks, then passes the original Unit to Pint. Use the normalized operand through the physical comparison. Retain structural Unit-to-Unit equality and test both lookup directions. The test at `tests/test_designations.py:729` checks only the Unit-left case.
+
+##### 9. Equal quantities can hash differently · lines 1409–1423
+
+In default angle mode, an AngularVelocity of 1 rad/s and its conversion to Hz compare equal in both directions. Their hashes differ and dictionary lookup fails. Physical base units can retain a dimensionless radian. Use a canonical physical key consistent with equality, including normalized dimensions and magnitude, registry and semantic state. Preserve distinct dimensions in angle mode. Include regression cases for dimensionless factors, mixed scales and both dictionary insertion orders.
+
+A separate probe found that ordinary 0 m compares equal to integer zero and hashes differently. Decide explicitly how to reconcile Pint's zero shortcut with the dictionary contract. A change to zero equality may affect callers. Document the choice and test it alongside angle cases.
+
+##### 10. Positional outputs bypass the keyword guard · lines 1702–1729, 2092–2105
+
+`np.stack((x, x), 0, out)`, `np.concatenate((x, x), 0, out)`, `x.round(0, out)` and `x.take([0, 1], None, out)` all wrote Energy magnitudes to bare arrays. Keyword output targets are rejected. Only reductions and certain index functions receive positional normalization. Normalize all supported output-bearing calls before either fast path. Use explicit argument positions for builtins without inspectable signatures. Check that a sentinel output remains unchanged on rejection.
+
+##### 11. Compatible offset assignment fails · lines 1825–1830
+
+Assigning 32 °F to an element of a Celsius array raises DimensionalityError for the quotient °F/°C. The delegated assignment assumes multiplicative conversion. For compatible absolute quantities, convert to the destination scale first and assign its magnitude. Keep the existing role, kind, designation and registry checks. Cover both scales, slices, masks and invalid mixed roles.
+
+##### 12. A designated wraps declaration leaks a Pint assertion · _adapters.py lines 34–39, 61–72
+
+`u.wraps(None, "m[x]")(lambda x: x)(Q(1, "m"))` raises an internal AssertionError. String declarations containing brackets skip validation. Recognize a designated unit token separately from a dimension expression or relative-unit declaration. Reject unsupported declarations before invoking Pint with an actionable TypeError. Apply the same rule to return specifications. Preserve valid `=A` expressions.
+
+#### Simplification and test design
+
+- Keep the dynamically bound classes together. Extract the repeated dimension, designation, role and kind checks shared by ordinary and in-place addition. Keep mutation and numerical execution separate. Maintain physical error precedence and the logarithmic exception.
+- Consolidate the identical contribution accumulation in `designations.py:170` and `:206`. Keep zero totals available for cancellation and filter them only when emitting a signature. Avoid a global cache keyed by arbitrary user labels.
+- Centralize NumPy argument validation and result wrapping. Explicitly state which operations return bare indices, physical quantities or preserved semantic quantities. Exercise each allowlisted operation on one kind, designation and affine input through public APIs. Use paired checks for operation order, method and function forms, positional and keyword options, failures and round trips.
+- Align the broad staging language in `docs/architecture.md` with the narrower README guarantee. Ordinary kinded += already has a documented partial-write limitation. The fill and mask problems above have distinct causes.
+
+#### Performance priorities
+
+Warm local medians in microseconds from `benchmarks/benchmark_semantic_safety.py`, five batches per case, target 0.012 seconds, sizes 0 (scalar), 4 and 1,000,000. Both backends completed all 85 cases. Pint supplies the corresponding physical arithmetic. These are local comparisons, sensitive to allocator, hardware and workload. See [xpint data](../../benchmarks/results/24cfecc/xpint.json) and [Pint data](../../benchmarks/results/24cfecc/pint.json).
+
+| Operation | xpint µs | Pint µs |
+|---|---:|---:|
+| Plain scalar addition | 3.32 | 2.24 |
+| Kinded scalar conversion to Unit | 10.10 | 3.37 |
+| Designated scalar division with automatic reduction | 60.05 | 10.36 |
+| Kinded addition, one million elements | 448 | 461 |
+| Kinded in-place multiplication by one, one million elements | 691 | 110 |
+| Kinded in-place conversion pair, one million elements | 1,623 | 245 |
+
+1. **Resolve a designated extraction target once.** In a separate cProfile run, 1,000 calls to `Q(5, "mmol[O2]/L").m_as("mol[O2]/L")` with the source constructed once made 2,000 xpint unit parses. The method resolves the target, then calls `to` with the original string. Reuse the resolved object after validating explicit designations. In five batches of 500 calls, the median per call was 99.7 µs with the string, 55.0 µs for `to` with the string, and 14.8 µs for `m_as` with a prebuilt target. Those times measure current alternatives. Benchmark the actual change separately.
+2. **Keep staging safety.** The million-element in-place operations took about six times the Pint time and roughly 8 MB of extra traced memory. The buffer protects aliasing and failure behavior. First profile a representative workload. Any faster path should pass read-only, casting, mask, view, alias and failure tests before adoption.
+3. **Only optimize long expressions if workloads warrant it.** The parser merges and sorts the entire accumulated factor list per token. A local probe with 4, 16 and 64 distinct labels took roughly 109, 556 and 4,427 µs per parse. Consider collecting powered factors and merging once. Verify cancellation, slot powers and offset handling against the current parser.
+
+#### Original suggested sequence
+
+First repair fill and affine mutation, then reconcile output factors and checked conversions. Next address pickle fidelity, NumPy results and equality. Complete the remaining input guards and refactors behind the regression cases. Repeat the installed-wheel checks and measure designated extraction again. Keep each behavior change and its tests together.
 
 ### Language-neutral conformance
 

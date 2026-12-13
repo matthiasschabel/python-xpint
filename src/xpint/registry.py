@@ -44,9 +44,9 @@ from ._policies import (
     _NUMPY_FUNCTION_LIKE_CONSTRUCTORS,
     _NUMPY_FUNCTION_REDUCTIONS,
     _NUMPY_MAGNITUDE_INDICES,
-    _NUMPY_METHOD_ADDITIVE,
     _NUMPY_METHOD_REDUCTIONS,
     _NUMPY_METHOD_SUPPORTED,
+    _NUMPY_OUTPUT_POSITIONS,
     _NUMPY_STATISTICS,
     _NUMPY_UFUNC_BINARY_METHODS,
     _NUMPY_UFUNC_MAGNITUDE_PREDICATES,
@@ -58,6 +58,7 @@ from .designations import (
     DesignationTerm,
     _as_fraction,
     _lift_designations,
+    _SemanticFactor,
     _SemanticFactors,
     canonical_factors,
     combine_factors,
@@ -112,8 +113,8 @@ _UNCLASSIFIED_STATE: tuple[DesignationSignature, str | None, AffineRole | None] 
 
 
 @cache
-def _reduction_signature(name: str) -> Signature:
-    return signature(getattr(np, name))
+def _reduction_signature(name: str, *, masked_method: bool = False) -> Signature:
+    return signature(getattr(np.ma.MaskedArray if masked_method else np, name))
 
 
 @dataclass(frozen=True, slots=True)
@@ -549,6 +550,17 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
             magnitude.flags.writeable = self._magnitude.flags.writeable
         return self._result(magnitude, self._units, self._kind)
 
+    def _check_mask_write(self, magnitude: Any) -> None:
+        if np is None or not isinstance(self._magnitude, np.ndarray):
+            return
+        if isinstance(self._magnitude, np.ma.MaskedArray):
+            # MaskedArray writes data before the mask. Check both buffers first.
+            mask = np.ma.getmask(self._magnitude)
+            if mask is not np.ma.nomask and not mask.flags.writeable:
+                raise ValueError("cannot update a read-only mask")
+        elif np.ma.is_masked(magnitude):
+            raise ValueError("cannot store masked results in an unmasked array")
+
     def _commit_inplace_result(
         self, result: SemanticQuantity, staged_magnitude: Any
     ) -> SemanticQuantity:
@@ -560,6 +572,7 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
             # Copy back through the caller's array/view when Pint kept its buffer.
             # Read-only candidates can succeed only without changing that buffer.
             if self._magnitude.flags.writeable:
+                self._check_mask_write(staged_magnitude)
                 self._magnitude[...] = staged_magnitude
         else:
             self._magnitude = result._magnitude
@@ -706,7 +719,7 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
 
             delta_units = registry._delta_units_for(other.units)
             converted = self.to(delta_units)
-            return self._result(
+            return other._result(
                 converted._magnitude + other._magnitude,
                 other._units,
                 "Temperature",
@@ -723,6 +736,7 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
                 self._magnitude - other._magnitude,
                 delta_units,
                 "TemperatureDifference",
+                delta_units._semantic_factors,
             )
         if role_self is AffineRole.DELTA and role_other is AffineRole.DELTA:
             converted = other.to(self.units)
@@ -741,27 +755,17 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
             )
         raise AssertionError(f"unhandled affine roles: {role_self!r}, {role_other!r}")
 
-    @override
-    def _add_sub(self, other: Any, op: Any) -> Any:
-        semantic_other = self._require_compatible_quantity(other)
-        if not self._quantity_operands_have_semantics(semantic_other):
-            return super()._add_sub(other, op)
-
+    def _checked_add_sub(
+        self, semantic_other: SemanticQuantity | None, op: Any
+    ) -> SemanticQuantity | None:
+        """Validate classified operands and return a result only for affine arithmetic."""
         if semantic_other is None:
             if self._has_designated_factors():
                 raise TypeError(
                     "cannot combine a designated quantity with an ordinary scalar; "
                     "explicitly remove the designation first."
                 )
-            result = super()._add_sub(other, op)
-            if result is NotImplemented:
-                return result
-            return self._attach_result_semantics(
-                result,
-                kind=self._kind,
-                semantic_factors=self._semantic_factors,
-            )
-
+            return None
         if self.dimensionality != semantic_other.dimensionality and not (
             self._is_logarithmic and semantic_other._is_logarithmic
         ):
@@ -777,6 +781,27 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
             return affine_result
 
         self._require_matching_kinds(semantic_other, "add" if op is operator.add else "subtract")
+        return None
+
+    @override
+    def _add_sub(self, other: Any, op: Any) -> Any:
+        semantic_other = self._require_compatible_quantity(other)
+        if not self._quantity_operands_have_semantics(semantic_other):
+            return super()._add_sub(other, op)
+
+        affine_result = self._checked_add_sub(semantic_other, op)
+        if affine_result is not None:
+            return affine_result
+        if semantic_other is None:
+            result = super()._add_sub(other, op)
+            if result is NotImplemented:
+                return result
+            return self._attach_result_semantics(
+                result,
+                kind=self._kind,
+                semantic_factors=self._semantic_factors,
+            )
+
         kind = self._kind
         if self._has_designated_factors() or semantic_other._has_designated_factors():
             converted = semantic_other.to(self.units)
@@ -806,52 +831,35 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
 
         kind = self._kind
         factors = self._semantic_factors
-        if semantic_other is None:
-            if self._has_designated_factors():
-                raise TypeError(
-                    "cannot combine a designated quantity with an ordinary scalar; "
-                    "explicitly remove the designation first."
-                )
-        else:
-            if self.dimensionality != semantic_other.dimensionality and not (
-                self._is_logarithmic and semantic_other._is_logarithmic
+        affine_result = self._checked_add_sub(
+            semantic_other, operator.add if op is operator.iadd else operator.sub
+        )
+        if affine_result is not None:
+            computed = affine_result._magnitude
+            target = self._magnitude
+            if (
+                np is not None
+                and type(target) is np.ndarray
+                and type(computed) is np.ndarray
+                and computed.shape == target.shape
+                and computed.dtype == target.dtype
+                and target.flags.writeable
             ):
-                raise DimensionalityError(
-                    self._units,
-                    semantic_other._units,
-                    str(self.dimensionality),
-                    str(semantic_other.dimensionality),
-                )
-            self._require_matching_designations(semantic_other)
-            affine_result = self._affine_add_sub(
-                semantic_other,
-                operator.add if op is operator.iadd else operator.sub,
-            )
-            if affine_result is not None:
-                computed = affine_result._magnitude
-                target = self._magnitude
-                if (
-                    np is not None
-                    and type(target) is np.ndarray
-                    and type(computed) is np.ndarray
-                    and computed.shape == target.shape
-                    and computed.dtype == target.dtype
-                    and target.flags.writeable
-                ):
-                    # The affine result is already a complete buffer independent of
-                    # the target, and an equal-dtype, equal-shape write cannot fail,
-                    # so it can be committed without staging a second copy.
-                    return self._commit_inplace_result(affine_result, computed)
-                candidate = self._inplace_candidate()
-                staged_magnitude = candidate._magnitude
-                if np is not None and isinstance(staged_magnitude, np.ndarray):
-                    np.copyto(staged_magnitude, affine_result._magnitude, casting="same_kind")
-                    affine_result._magnitude = staged_magnitude
-                return self._commit_inplace_result(affine_result, staged_magnitude)
-            self._require_matching_kinds(
-                semantic_other, "add" if op is operator.iadd else "subtract"
-            )
-            kind = self._kind
+                # The affine result is already a complete buffer independent of
+                # the target, and an equal-dtype, equal-shape write cannot fail,
+                # so it can be committed without staging a second copy.
+                return self._commit_inplace_result(affine_result, computed)
+            candidate = self._inplace_candidate()
+            staged_magnitude = candidate._magnitude
+            if np is not None and isinstance(staged_magnitude, np.ndarray):
+                # copyto enforces NumPy casting but copies only the data buffer.
+                np.copyto(staged_magnitude, computed, casting="same_kind")
+                if isinstance(staged_magnitude, np.ma.MaskedArray):
+                    staged_magnitude.mask = np.ma.getmask(computed)
+                elif isinstance(computed, np.ma.MaskedArray):
+                    self._check_mask_write(computed)
+                affine_result._magnitude = staged_magnitude
+            return self._commit_inplace_result(affine_result, staged_magnitude)
 
         result = super()._iadd_sub(other, op)
         if result is NotImplemented:
@@ -1062,6 +1070,8 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
         # The target exactly as the caller wrote it, before any designation adoption.
         registry = cast(SemanticRegistry, self._REGISTRY)
         registry._require_owned(other, name="target units")
+        if isinstance(other, SemanticUnit):
+            return other
         if isinstance(other, str) and ("[" in other or "]" in other):
             return registry.parse_units(other)
         target_container = (
@@ -1079,26 +1089,38 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
             ),
         )
 
-    def _conversion_target(self, other: Any) -> SemanticUnit:
+    def _conversion_target(self, other: Any, *, extract: bool = False) -> SemanticUnit:
         registry = cast(SemanticRegistry, self._REGISTRY)
         target_units = self._requested_target(other)
-        if not target_units.has_designation and self.has_designation:
+        if not extract and not target_units.has_designation and self.has_designation:
             target_units = self._adopt_designations(target_units)
         if self.designation_signature != target_units.designation_signature:
-            # A physical mismatch is the more fundamental error, so report it as Pint
-            # would rather than as a designation mismatch the caller cannot fix alone.
             if self.dimensionality != target_units.dimensionality:
-                raise DimensionalityError(
-                    self.units,
-                    target_units,
-                    str(self.dimensionality),
-                    str(target_units.dimensionality),
+                if not extract:
+                    raise DimensionalityError(
+                        self.units,
+                        target_units,
+                        str(self.dimensionality),
+                        str(target_units.dimensionality),
+                    )
+                # Only Pint knows whether an active context bridges these dimensions.
+                # Preserve its failure before reporting an unchecked extraction.
+                super().to(target_units)
+            if extract and not target_units.has_designation:
+                raise TypeError(
+                    f"m_as() needs a target that carries the designations of {self.units}; "
+                    "a plain target would extract a number without checking them. Pass a unit "
+                    "string or object with the same designations, such as 'mmol[O2]/L' or "
+                    "mmol['O2'] / L, or call as_undesignated() first to drop them deliberately."
                 )
             raise TypeError(
                 f"cannot convert {self.units!s} to {target_units!s}: different factor "
                 "designations; the target unit must carry the same designation signature."
             )
-        target_role = registry._affine_role(target_units, self._kind)
+        self._require_affine_conversion(registry._affine_role(target_units, self._kind))
+        return target_units
+
+    def _require_affine_conversion(self, target_role: AffineRole | None) -> None:
         source_role = self.affine_role
         if source_role is AffineRole.GENERIC and target_role in (
             AffineRole.ABSOLUTE,
@@ -1117,13 +1139,19 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
                 f"cannot convert a {source_role.value} temperature to a {target_role.value} scale."
             )
 
-        return target_units
-
     def _adopt_designations(self, target: SemanticUnit) -> SemanticUnit:
         # A single-token target such as ``mM`` or ``cm`` takes the label through its
         # own slot, so ``mmol[O2]/L -> mM`` reads ``mM[O2]`` rather than the physically
         # equivalent but opaque root-factor form canonical_factors would produce.
         registry = cast(SemanticRegistry, self._REGISTRY)
+        if registry._is_absolute_unit(target):
+            if self.dimensionality != target.dimensionality:
+                super().to(target)
+            self._require_affine_conversion(AffineRole.ABSOLUTE)
+            raise TypeError(
+                "absolute temperature units cannot carry designations. "
+                f"Call as_undesignated() before converting to {target}."
+            )
         signature = self.designation_signature
         if len(signature) == 1 and len(target._semantic_factors) == 1:
             try:
@@ -1141,7 +1169,8 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
     def to(self, other: Any = None, *contexts: Any, **ctx_kwargs: Any) -> SemanticQuantity:
         """Convert units, retaining shape, kind, and source designations.
 
-        Plain targets adopt source designations; designated targets must match.
+        Plain targets adopt source designations except for intrinsically
+        absolute temperature units, which reject labels. Designated targets must match.
         Pint controls numeric scaling and dtype changes.
 
         Raises:
@@ -1150,7 +1179,11 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
             TypeError: If designation or affine roles conflict, or a context
                 changes a kinded value's dimensions; call ``as_unkinded()`` first.
         """
-        target_units = self._conversion_target(other)
+        return self._to_target(self._conversion_target(other), *contexts, **ctx_kwargs)
+
+    def _to_target(
+        self, target_units: SemanticUnit, *contexts: Any, **ctx_kwargs: Any
+    ) -> SemanticQuantity:
         result = super().to(target_units, *contexts, **ctx_kwargs)
         self._require_kind_conversion_dimensions(result)
         return self._set_result_semantics(
@@ -1195,26 +1228,16 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
         target does not adopt the source's designations: the caller must state what the
         number means. ``(5 * mmol["O2"] / L).m_as(mmol["O2"] / L)`` is ``5``, while
         ``m_as("mmol/L")`` on the same value raises. Values without designations behave
-        as in Pint. Kinds are dropped with the units, as ``.magnitude`` drops them.
+        as in Pint. Even in an active context the target must name the original
+        signature. Conversion preserves shape and follows Pint's dtype rules.
+        Kinds are dropped with the units, as ``.magnitude`` drops them.
 
         Raises:
             DimensionalityError: If the target has different physical dimensions.
             TypeError: If the value carries designations and the target names none, or
                 the target's designations or affine role conflict with the value's.
         """
-        target = self._requested_target(units)
-        if (
-            self.has_designation
-            and not target.has_designation
-            and self.dimensionality == target.dimensionality
-        ):
-            raise TypeError(
-                f"m_as() needs a target that carries the designations of {self.units}; "
-                "a plain target would extract a number without checking them. Pass a unit "
-                "string or object with the same designations, such as 'mmol[O2]/L' or "
-                "mmol['O2'] / L, or call as_undesignated() first to drop them deliberately."
-            )
-        return self.to(units).magnitude
+        return self._to_target(self._conversion_target(units, extract=True)).magnitude
 
     def _require_kind_conversion_dimensions(self, result: SemanticQuantity) -> None:
         if self._kind is not None and result.dimensionality != self.dimensionality:
@@ -1401,7 +1424,8 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
                     semantic_other.to_base_units()._magnitude,
                     False,
                 )
-        elif self._semantic_state() != _UNCLASSIFIED_STATE:
+            return super().__eq__(semantic_other)
+        if self._semantic_state() != _UNCLASSIFIED_STATE:
             return self._false_comparison(other)
         return super().__eq__(other)
 
@@ -1409,18 +1433,12 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
     def __hash__(self) -> int:
         """Hash scalar physical values and semantics; array magnitudes are unhashable."""
         base = self.to_base_units()
-        if base.dimensionless and base._semantic_state() == _UNCLASSIFIED_STATE:
+        state = self._semantic_state()
+        if state == _UNCLASSIFIED_STATE and (base.dimensionless or eq(base.magnitude, 0, True)):
+            # Pint compares unclassified zero to numeric zero in any dimension.
             return hash(base.magnitude)
-        return hash(
-            (
-                id(self._REGISTRY),
-                base.magnitude,
-                base._units,
-                base._converted_kind(),
-                base.designation_signature,
-                base.affine_role,
-            )
-        )
+        # Base units may retain radian even when it contributes no dimension.
+        return hash((id(self._REGISTRY), base.magnitude, base.dimensionality, state))
 
     def _false_comparison(self, other: Any) -> Any:
         other_magnitude = getattr(other, "_magnitude", other)
@@ -1629,7 +1647,7 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
 
     def _prepare_reduction_kwargs(
         self, name: str, kwargs: dict[str, Any], *, method: bool
-    ) -> tuple[dict[str, Any], str | None]:
+    ) -> dict[str, Any]:
         mean = kwargs.get("mean")
         if isinstance(mean, pint.registry.Quantity):
             semantic_mean = self._require_compatible_quantity(mean)
@@ -1639,10 +1657,9 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
             )
             kwargs = {**kwargs, "mean": semantic_mean.to(self.units).magnitude}
         initial = kwargs.get("initial")
-        result_kind = self._kind
         wants_magnitude = method or name in _NUMPY_FUNCTION_ADDITIVE
         if initial is None or initial is np._NoValue:
-            return kwargs, result_kind
+            return kwargs
         if isinstance(initial, pint.registry.Quantity):
             semantic_initial = self._require_compatible_quantity(initial)
             assert semantic_initial is not None
@@ -1656,13 +1673,13 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
                     semantic_initial, operation="use as a reduction initial value for"
                 )
         elif wants_magnitude:
-            return kwargs, result_kind
+            return kwargs
         else:
             # Pint extrema expect a unit-bearing initial; xpint defines bare
             # initial values as magnitudes in the input's existing unit.
             converted_initial = self._result(initial, self._units, self._kind)
         initial = converted_initial.magnitude if wants_magnitude else converted_initial
-        return {**kwargs, "initial": initial}, result_kind
+        return {**kwargs, "initial": initial}
 
     @override
     def __getattr__(self, name: str) -> Any:
@@ -1678,7 +1695,7 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
                 ungoverned magnitude property.
         """
         if name in _NUMPY_MAGNITUDE_INDICES:
-            return getattr(self._magnitude, name)
+            return partial(self._numpy_method_wrap, getattr(self._magnitude, name))
         attribute = super().__getattr__(name)
         if "_semantic_factors" not in self.__dict__ or not self._is_semantically_classified():
             return attribute
@@ -1698,53 +1715,66 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
             return reject
         raise AttributeError(message)
 
+    def _numpy_arguments(
+        self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any], *, method: bool
+    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """Check output targets before Pint can write, including on plain inputs."""
+        if name in (_NUMPY_FUNCTION_REDUCTIONS | _NUMPY_MAGNITUDE_INDICES) and (
+            len(args) != 1 or "a" in kwargs
+        ):
+            # MaskedArray methods add arguments such as fill_value before out.
+            masked = method and isinstance(self._magnitude, np.ma.MaskedArray)
+            bound = _reduction_signature(name, masked_method=masked).bind(*args, **kwargs)
+            kwargs = dict(bound.arguments)
+            args = (kwargs.pop("self" if masked else "a"),)
+        position = _NUMPY_OUTPUT_POSITIONS.get(name)
+        form = "method" if method else "function"
+        if kwargs.get("out") is not None or (
+            position is not None and len(args) > position and args[position] is not None
+        ):
+            raise TypeError(
+                f"NumPy {form} {name!r} with an output target is rejected because Pint "
+                "does not validate or preserve the target quantity's units."
+            )
+        if (
+            name in (_NUMPY_FUNCTION_ADDITIVE | _NUMPY_STATISTICS)
+            and self.affine_role is AffineRole.ABSOLUTE
+        ):
+            raise TypeError(f"NumPy {form} {name!r} is undefined for absolute temperatures.")
+        return args, kwargs
+
+    def _numpy_result(self, name: str, result: Any) -> Any:
+        """Preserve classification on unit-bearing results except squared variances."""
+        if not isinstance(result, SemanticQuantity):
+            return result
+        variance = name in _NUMPY_VARIANCES
+        return self._set_result_semantics(
+            result,
+            kind=None if variance else self._kind,
+            semantic_factors=(
+                power_factors(self._semantic_factors, 2) if variance else self._semantic_factors
+            ),
+        )
+
     @override
     def _numpy_method_wrap(self, func: Any, *args: Any, **kwargs: Any) -> Any:
         name = func.__name__
-        if name in _NUMPY_METHOD_REDUCTIONS and args:
-            bound = _reduction_signature(name).bind(self, *args, **kwargs)
-            kwargs = dict(bound.arguments)
-            kwargs.pop("a")
-            args = ()
+        normalized, kwargs = self._numpy_arguments(name, (self, *args), kwargs, method=True)
+        args = normalized[1:]
+        if name in _NUMPY_MAGNITUDE_INDICES:
+            return func(*args, **kwargs)
         is_classified = self._is_semantically_classified()
-        if not is_classified and name not in _NUMPY_METHOD_REDUCTIONS and kwargs.get("out") is None:
+        if not is_classified and name not in _NUMPY_METHOD_REDUCTIONS:
             return super()._numpy_method_wrap(func, *args, **kwargs)  # type: ignore[no-untyped-call]
-        if (
-            name in (_NUMPY_METHOD_ADDITIVE | _NUMPY_STATISTICS)
-            and self.affine_role is AffineRole.ABSOLUTE
-        ):
-            raise TypeError(f"NumPy method {name!r} is undefined for absolute temperatures.")
         if is_classified and name not in _NUMPY_METHOD_SUPPORTED:
             raise TypeError(
                 f"NumPy method {name!r} has no xpint semantic propagation rule yet; "
                 "use as_unkinded() or operate on magnitude explicitly."
             )
-        if kwargs.get("out") is not None:
-            raise TypeError(
-                f"NumPy method {name!r} with an output target is rejected because Pint "
-                "does not validate or preserve the target quantity's units."
-            )
-
-        call_kwargs, result_kind = (
-            self._prepare_reduction_kwargs(name, kwargs, method=True)
-            if name in _NUMPY_METHOD_REDUCTIONS
-            else (kwargs, self._kind)
-        )
-
-        result = super()._numpy_method_wrap(  # type: ignore[no-untyped-call]
-            func, *args, **call_kwargs
-        )
-        if isinstance(result, SemanticQuantity) and name in _NUMPY_METHOD_SUPPORTED:
-            return self._set_result_semantics(
-                result,
-                kind=None if name in _NUMPY_VARIANCES else result_kind,
-                semantic_factors=(
-                    power_factors(self._semantic_factors, 2)
-                    if name in _NUMPY_VARIANCES
-                    else self._semantic_factors
-                ),
-            )
-        return result
+        if name in _NUMPY_METHOD_REDUCTIONS:
+            kwargs = self._prepare_reduction_kwargs(name, kwargs, method=True)
+        result = super()._numpy_method_wrap(func, *args, **kwargs)  # type: ignore[no-untyped-call]
+        return self._numpy_result(name, result)
 
     @override
     def __array__(self, dtype: Any = None, copy: bool | None = None) -> Any:
@@ -1767,7 +1797,8 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
 
     @override
     def clip(self, min: Any = None, max: Any = None, out: Any = None, **kwargs: Any) -> Any:
-        if not self._operands_have_semantics(self, min, max, out):
+        self._numpy_arguments("clip", (self, min, max, out), kwargs, method=True)
+        if not self._operands_have_semantics(self, min, max):
             return super().clip(min=min, max=max, out=out, **kwargs)  # type: ignore[no-untyped-call]
         if min is not None:
             self._require_semantic_value_compatibility(
@@ -1777,8 +1808,6 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
             self._require_semantic_value_compatibility(
                 max, operation="clip", allow_missing_kind=True
             )
-        if out is not None and self._is_semantically_classified():
-            raise TypeError("clip with an output target has no xpint semantic rule yet.")
         result = cast(
             SemanticQuantity,
             super().clip(min=min, max=max, out=out, **kwargs),  # type: ignore[no-untyped-call]
@@ -1791,27 +1820,32 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
 
     @override
     def fill(self, value: Any) -> None:
-        if not self._operands_have_semantics(self, value):
-            super().fill(value)
-            self._dimensionality = None
-            self._semantic_factors = cast(SemanticRegistry, self._REGISTRY)._factors_for_units(
-                self._units
-            )
-            return
+        """Fill the existing array and adopt the source units after a successful write.
 
-        semantic_value = self._require_semantic_value_compatibility(value, operation="fill")
-        result_kind = self._kind
-        if semantic_value is not None:
-            # Probe only. Pint's fill replaces units; do not use the converted magnitude.
-            semantic_value.to(self.units)
-        super().fill(value)
+        Shape, dtype and buffer aliases are preserved. Classified quantities
+        require compatible units, kinds, roles and designations.
+
+        Raises:
+            ValueError: If the source belongs to a different registry.
+            TypeError: If the source is not a quantity or measurement, or its
+                classification conflicts with the destination.
+        """
+        registry = cast(SemanticRegistry, self._REGISTRY)
+        registry._require_owned(value, name="fill value")
+        source = self._require_semantic_value_compatibility(value, operation="fill")
+        if source is None:
+            raise TypeError(f"fill requires a quantity or measurement, got {type(value).__name__}")
+        if self._quantity_operands_have_semantics(source):
+            # Probe only. Pint replaces units instead of rescaling the fill value.
+            source.to(self.units)
+        units = source._units
+        if self._kind is not None:
+            registry._validate_kind(self._kind, registry.get_dimensionality(units))
+        registry._validate_affine_kind(units, self._kind)
+        self._magnitude.fill(source.magnitude)
+        self._units = units
+        self._semantic_factors = source._semantic_factors
         self._dimensionality = None
-        factors = (
-            semantic_value._semantic_factors
-            if semantic_value is not None
-            else cast(SemanticRegistry, self._REGISTRY)._factors_for_units(self._units)
-        )
-        self._set_result_semantics(self, kind=result_kind, semantic_factors=factors)
 
     @override
     def put(self, indices: Any, values: Any, mode: str = "raise") -> None:
@@ -1823,10 +1857,13 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
 
     @override
     def __setitem__(self, key: Any, value: Any) -> None:
-        self._require_semantic_value_compatibility(
-            value,
-            operation="assign to",
-        )
+        source = self._require_semantic_value_compatibility(value, operation="assign to")
+        if source is not None and self.affine_role is AffineRole.ABSOLUTE:
+            # Pint's multiplicative quotient cannot encode an offset.
+            converted = source.to(self.units).magnitude
+            self._check_mask_write(converted)
+            self._magnitude[key] = converted
+            return
         super().__setitem__(key, value)  # type: ignore[no-untyped-call]
 
     def filled(self, fill_value: Any = None) -> Any:
@@ -1973,7 +2010,7 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
         *inputs: Any,
         **kwargs: Any,
     ) -> Any:
-        """Apply semantic rules, delegating ordinary quantities directly to Pint."""
+        """Apply ufunc-specific semantic rules and reject output buffers."""
 
         name = ufunc.__name__
         if kwargs.get("out") is not None:
@@ -2087,44 +2124,22 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
         args: Any,
         kwargs: Any,
     ) -> Any:
-        """Apply semantic rules, delegating ordinary quantities directly to Pint."""
+        """Return bare indices or preserve semantic units on supported arrays.
+
+        Classified ``zeros_like`` follows the magnitude's shape, dtype and mask
+        options. Variances square the physical unit and drop the kind. Output
+        buffers raise TypeError whether passed by position or keyword.
+        """
 
         name = func.__name__
-        if name in (_NUMPY_FUNCTION_REDUCTIONS | _NUMPY_MAGNITUDE_INDICES) and (
-            len(args) != 1 or "a" in kwargs
-        ):
-            bound = _reduction_signature(name).bind(*args, **kwargs)
-            kwargs = dict(bound.arguments)
-            args = (kwargs.pop("a"),)
-        if kwargs.get("out") is not None:
-            raise TypeError(
-                f"NumPy function {name!r} with an output target is rejected because Pint "
-                "does not validate or preserve the target quantity's units."
-            )
+        args, kwargs = self._numpy_arguments(name, args, kwargs, method=False)
         has_semantics = self._operands_have_semantics(args, kwargs)
         if not has_semantics and name not in _NUMPY_FUNCTION_REDUCTIONS:
             return super().__array_function__(func, types, args, kwargs)  # type: ignore[no-untyped-call]
-        if (
-            name in (_NUMPY_FUNCTION_ADDITIVE | _NUMPY_STATISTICS)
-            and self.affine_role is AffineRole.ABSOLUTE
-        ):
-            raise TypeError(f"NumPy function {name!r} is undefined for absolute temperatures.")
         if name in _NUMPY_FUNCTION_REDUCTIONS:
-            call_kwargs, result_kind = self._prepare_reduction_kwargs(name, kwargs, method=False)
-            result = super().__array_function__(  # type: ignore[no-untyped-call]
-                func, types, args, call_kwargs
-            )
-            if isinstance(result, SemanticQuantity):
-                return self._set_result_semantics(
-                    result,
-                    kind=None if name in _NUMPY_VARIANCES else result_kind,
-                    semantic_factors=(
-                        power_factors(self._semantic_factors, 2)
-                        if name in _NUMPY_VARIANCES
-                        else self._semantic_factors
-                    ),
-                )
-            return result
+            kwargs = self._prepare_reduction_kwargs(name, kwargs, method=False)
+            result = super().__array_function__(func, types, args, kwargs)  # type: ignore[no-untyped-call]
+            return self._numpy_result(name, result)
         if name in _NUMPY_MAGNITUDE_INDICES:
             return super().__array_function__(func, types, args, kwargs)  # type: ignore[no-untyped-call]
         if name == "diff":
@@ -2154,14 +2169,12 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
                 ),
             )
         if name in _NUMPY_FUNCTION_LIKE_CONSTRUCTORS:
-            result = super().__array_function__(func, types, args, kwargs)  # type: ignore[no-untyped-call]
-            if isinstance(result, SemanticQuantity):
-                return self._set_result_semantics(
-                    result,
-                    kind=self._kind,
-                    semantic_factors=self._semantic_factors,
-                )
-            return result
+            # Pint returns a bare array. Keep NumPy's dtype, shape and mask behavior.
+            if args:
+                result = func(self._magnitude, *args[1:], **kwargs)
+            else:
+                result = func(**{**kwargs, "a": self._magnitude})
+            return self._result(result, self._units, self._kind)
         if name in _NUMPY_FUNCTION_COMPOSITION:
             quantities = [
                 value
@@ -2172,13 +2185,7 @@ class SemanticQuantity(pint.UnitRegistry.Quantity[Any]):
                 self._require_compatible_quantity(quantity)
                 self._require_same_semantic_state(quantity, operation=name)
             result = super().__array_function__(func, types, args, kwargs)  # type: ignore[no-untyped-call]
-            if isinstance(result, SemanticQuantity):
-                return self._set_result_semantics(
-                    result,
-                    kind=self._kind,
-                    semantic_factors=self._semantic_factors,
-                )
-            return result
+            return self._numpy_result(name, result)
         if name == "result_type":
             return super().__array_function__(func, types, args, kwargs)  # type: ignore[no-untyped-call]
         raise TypeError(
@@ -2880,7 +2887,8 @@ class SemanticRegistry(pint.registry.GenericUnitRegistry[SemanticQuantity, Seman
         preserve metadata; binding behavior is checked when decorating.
 
         Raises:
-            TypeError: If conversion would strip classified metadata.
+            TypeError: If conversion would strip classified metadata or an
+                argument or return declaration contains a designated unit.
             ValueError: If a converted value or unit belongs to another registry.
         """
         from ._adapters import _wraps
@@ -2976,7 +2984,8 @@ class SemanticRegistry(pint.registry.GenericUnitRegistry[SemanticQuantity, Seman
         if parsed.scale != 1:
             raise ValueError(f"unit expression cannot have a scaling factor: {input_string!r}")
         physical = self.UnitsContainer()
-        factors: _SemanticFactors = ()
+        plain: list[_SemanticFactor] = []
+        labeled: dict[str, _SemanticFactors] = {}
         for name, exponent in parsed.items():
             unit = designated.get(name)
             if unit is None:
@@ -2997,7 +3006,20 @@ class SemanticRegistry(pint.registry.GenericUnitRegistry[SemanticQuantity, Seman
                 if container == unit._units
                 else self._factors_for_units(container)
             )
-            factors = combine_factors(factors, power_factors(factor_units, exponent))
+            powered = power_factors(factor_units, exponent)
+            if name not in designated:
+                plain.extend(powered)
+                continue
+            # Each token carries one label. Only occurrences of the same label
+            # can cancel before a later term reintroduces it (m[x]/cm[x]*km[x]).
+            label = factor_units[0].designation
+            assert label is not None
+            labeled[label] = (
+                combine_factors(labeled[label], powered) if label in labeled else powered
+            )
+        factors = combine_factors(
+            tuple(plain), tuple(f for group in labeled.values() for f in group)
+        )
         return self.Unit._from_parts(physical, semantic_factors=factors)
 
     @override
@@ -3284,6 +3306,13 @@ def set_application_registry(registry: SemanticRegistry) -> None:
     _application_registries[registry.angle_dimension] = registry
 
 
+def _validated_pickle_units(registry: SemanticRegistry, units: UnitsContainer) -> UnitsContainer:
+    # Text formatting rounds fractional powers. Validate names without parsing powers.
+    for name in units:
+        registry.get_name(name)
+    return units
+
+
 def _unpickle_semantic_quantity(
     magnitude: Any,
     units: UnitsContainer,
@@ -3304,7 +3333,7 @@ def _unpickle_semantic_quantity(
         )
     return registry.Quantity._from_parts(
         magnitude,
-        registry.Unit(str(units)),
+        _validated_pickle_units(registry, units),
         kind=kind,
         semantic_factors=semantic_factors,
     )
@@ -3339,7 +3368,7 @@ def _unpickle_semantic_unit(
 
     registry = get_application_registry(angle_dimension=angle_dimension)
     return registry.Unit._from_parts(
-        registry.Unit(str(units)),
+        _validated_pickle_units(registry, units),
         semantic_factors=semantic_factors,
     )
 

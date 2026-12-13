@@ -776,3 +776,32 @@ def test_single_dimension_target_token_takes_the_label_before_a_slot_token() -> 
 
     assert str(converted.units) == "millimolar * mole[X] / millimole"
     assert converted == quantity
+
+
+@pytest.mark.parametrize("target", ["Hz", "Hz[other]", "Hz[light]"])
+def test_m_as_requires_explicit_signature_after_context_conversion(target: str) -> None:
+    q = ureg.Quantity(500, "nm[light]")
+    with pytest.raises(pint.DimensionalityError):
+        q.m_as(target)
+    with ureg.context("sp"):
+        converted = q.to("Hz")
+        assert converted.has_designation
+        with pytest.raises(TypeError, match="designation"):
+            q.m_as(target)
+        with pytest.raises(pint.DimensionalityError):
+            q.m_as("kg")
+        # Both calls use the same spectroscopy conversion.
+        assert q.m_as(converted.units) == pytest.approx(converted.magnitude, rel=1e-15, abs=0)
+
+
+@pytest.mark.parametrize("units", ["m[x]", "m"])
+def test_unit_quantity_equality_both_orders(units: str) -> None:
+    unit = ureg.Unit(units)
+    quantity = ureg.Quantity(1, units)
+    assert unit == quantity
+    assert quantity == unit
+    lookup: dict[object, str] = {quantity: "ok"}
+    assert lookup[unit] == "ok"
+    lookup = {unit: "ok"}
+    assert lookup[quantity] == "ok"
+    assert unit != ureg.Unit("cm[x]" if unit.has_designation else "cm")

@@ -39,8 +39,18 @@ reject foreign registries with `ValueError`, matching Pint's own cross-registry
 error; equality between different xpint registries is false.
 Offset-unit equality bypasses Pint's all-zero shortcut, which would equate
 `0 degC` with `0 degF`, and converts before comparing.
-Scalar hashes incorporate normalized physical value, registry identity, and
-semantic state. Unclassified dimensionless values hash like equal plain numbers.
+Scalar hashes use base magnitude, physical dimensions, registry identity, and
+semantic state. This removes dimensionless radians from the key while preserving
+the optional angle dimension. Unclassified dimensionless values and unclassified
+zeros hash like equal plain numbers.
+
+xpint retains Pint's mixed-scale comparisons. For example, `1 inch` and
+`2.54 cm` can compare equal yet hash differently because conversion to base
+units rounds differently. Equality can even be asymmetric for `1 m` and its
+conversion to feet. Convert quantities to a common scale before using them as
+dictionary keys.
+
+Comparing a quantity to a unit treats the unit as a quantity of one in either order.
 Unit equality is structural, as in Pint: `Unit("mmol[X]*min/L") == Unit("mM[X]*min")`
 is false, like `Unit("mmol/L") == Unit("mM")`, while the quantities
 `Quantity(1, "mmol[X]*min/L") == Quantity(1, "mM[X]*min")` compare equal. Compare
@@ -48,8 +58,7 @@ quantities, or use `is_compatible_with`, to test physical and semantic equivalen
 
 There is an inherited mixed-Pint limitation: xpint-left comparison with an ordinary
 Pint quantity rejects, while Pint-left dispatch may compare physically and return
-true. Hash/equality consistency is claimed within the xpint domain, not across
-that asymmetric boundary. [Registry tests](../tests/test_registry.py) record it.
+true. [Registry tests](../tests/test_registry.py) record this behavior.
 
 `is_compatible_with(quantity)` requires exact semantic state before physical or
 context compatibility. With a unit or string target it asks whether the semantic
@@ -58,7 +67,8 @@ designations. This makes the predicate directional where conversion is direction
 such as Absolute Celsius to Kelvin versus Generic Kelvin to Celsius.
 
 `.magnitude` and `.m` deliberately expose data. `m_as(target)` extracts after an
-explicit semantic conversion. Registry `convert()` validates semantic unit objects,
+explicit semantic conversion. Even when a context bridges dimensions the target
+must carry the source's full designation signature. Registry `convert()` validates semantic unit objects,
 but plain strings/physical containers select a physical path without metadata
 checks. Scalars (`float`, `int`, `complex`) and implicit ndarray export reject
 retained classification. `bool()` tests magnitude truthiness rather than extraction.
@@ -85,11 +95,11 @@ ownership checks and guards against unit-blind `out` and `initial` handling.
 | xarray | Tested reductions, composition, indexing/transpose, Dask computation and multiplication by ordinary xpint units |
 | pint-xarray | Ordinary quantification and designated DataArray unit-text round trips with `force_ndarray_like=True`; default/abbreviated formatting; no quantity-kind serialization |
 
-Supported reductions normalize positional/keyword options before validation.
+Supported methods and functions check positional and keyword output targets
+before delegation, including the plain Pint path for reductions and composition.
 Bare scalar initials and masked fills are magnitudes in the existing semantic
 unit. Quantity-valued initials must convert physically and match stored kinds;
-extrema require exact semantic state. Cumulative sums also reject output
-targets. These are per-operation contracts, not blanket `out=` support.
+extrema require exact semantic state.
 
 Classified dynamic forwarding permits array metadata and governed methods;
 other methods reject on call and ungoverned storage properties raise AttributeError.
