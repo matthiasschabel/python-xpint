@@ -1,7 +1,7 @@
 # Validation and regression evidence
 
 **Status:** Active
-**Last updated:** 2026-12-12
+**Last updated:** 2026-12-13
 **Scope:** Release validation, semantic audit findings, language-neutral conformance and benchmarks.
 
 ## Context
@@ -44,6 +44,15 @@ them on the actual release commit; commands live in the
 | 0.1.0b5 | `36cee92` | hosted Ubuntu / 3.12, 3.13, 3.14 | 0.25.3 / locked | `ci.yml` run 39448066389: 1,077 passed per job |
 | 0.1.0b5 | `36cee92` (tag `v0.1.0b5`) | hosted Ubuntu / 3.12.15, 3.13.16, 3.14.8 | 0.25.3 / locked | `publish.yml` run 39448707095, installed wheel: 1,077 passed per job; minimal install passed |
 | 0.1.0b5 | PyPI upload | macOS arm64 / 3.12.12, 3.13.14, 3.14.6 (free-threaded) | 0.25.3 / — | Fresh no-cache `pip install xpint==0.1.0b5` from PyPI outside any checkout; minimal install passed |
+| 0.1.0b6 | `d82e838` | macOS arm64 / 3.12.12, 3.13.14, 3.14.6 (free-threaded) | 0.25.3 / 2.5.2 | Installed wheel passed 1,297 tests with 93.30% coverage on each interpreter. All 19 standalone audit cases, Ruff, strict mypy, Twine and the minimal installation check passed. |
+
+The three local 0.1.0b6 builds of `d82e838` produced identical files. The
+package sources, metadata, README and license matched the release commit.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `xpint-0.1.0b6-py3-none-any.whl` | `e2fc062e793e74f625acdfeda2723970ebb1b92cb47eaeb90f3df987debae9cf` |
+| `xpint-0.1.0b6.tar.gz` | `855aa52b6d35d5ae0081ab86b29dbf6a715f259ea6c4d2a97306add78ea5781a` |
 
 The three local 0.1.0b5 builds of `95c8613` produced identical artifacts:
 `xpint-0.1.0b5-py3-none-any.whl` SHA-256 `062cea4a3e64c3e9889dc3a6094148a1174ddd269d06d1bace19aa1c6fa531ba`,
