@@ -2,7 +2,7 @@
 
 **Status:** Active
 **Last updated:** 2026-12-13
-**Scope:** Publishing xpint 0.1.0b6 to PyPI.
+**Scope:** Preparing, publishing and verifying xpint releases on PyPI.
 
 ## Context
 
@@ -23,8 +23,13 @@ until its evidence exists; record release results in [validation](validation.md)
 - [ ] **I** Release text: README and CHANGELOG describe the release without
   "unpublished" wording; the CHANGELOG date is the intended upload date. Changing
   it later means a new commit and repeated validation.
-- [ ] **I** Version agreement: `pyproject.toml`, `xpint.__version__`, the
-  CHANGELOG heading, and the planned tag all name 0.1.0b6 / `v0.1.0b6`.
+- [ ] **I** Check that `pyproject.toml`, the installed `xpint.__version__` and
+  the CHANGELOG heading agree. Set the version and tag for the commands below
+  from the release checkout after `uv sync --locked`.
+  ```bash
+  version=$(.venv/bin/python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+  tag="v${version}"
+  ```
 - [ ] **I** Local installed-artifact validation on 3.12, 3.13, and 3.14 (commands
   below), recorded in validation.
 - [ ] **M+I** Publication review of the public tree before visibility changes:
@@ -43,18 +48,19 @@ until its evidence exists; record release results in [validation](validation.md)
 
 ### Tag, build, and upload
 
-- [ ] **M** Push annotated tag `v0.1.0b6` on the green commit, then dispatch
-  `gh workflow run publish.yml --ref v0.1.0b6`. The build and verify jobs pass and
+- [ ] **M** Push the annotated tag `$tag` on the green commit, then dispatch
+  `gh workflow run publish.yml --ref "$tag"`. The build and verify jobs pass and
   the run waits for `pypi` approval.
 - [ ] **M+I** Review the run's artifacts before approving: exactly
-  `xpint-0.1.0b6-py3-none-any.whl` and `xpint-0.1.0b6.tar.gz`, SHA-256 values
+  `xpint-${version}-py3-none-any.whl` and `xpint-${version}.tar.gz`, SHA-256 values
   matching the build log, wheel holding `xpint/`, `py.typed`, and the license,
   sdist adding examples and CHANGELOG, neither holding tests or docs.
   ```bash
-  gh run download <run-id> -n dist -D <new-empty-dir>
-  shasum -a 256 <new-empty-dir>/*
-  python -m zipfile -l <new-empty-dir>/xpint-0.1.0b6-py3-none-any.whl
-  tar -tzf <new-empty-dir>/xpint-0.1.0b6.tar.gz
+  dist_dir=$(mktemp -d)
+  gh run download "${run_id:?Set run_id to the Publish run ID}" -n dist -D "$dist_dir"
+  shasum -a 256 "$dist_dir"/*
+  .venv/bin/python -m zipfile -l "$dist_dir/xpint-${version}-py3-none-any.whl"
+  tar -tzf "$dist_dir/xpint-${version}.tar.gz"
   ```
 - [ ] **M** Approve the `pypi` deployment, naming the run and both hashes.
 
@@ -62,13 +68,13 @@ until its evidence exists; record release results in [validation](validation.md)
 
 - [ ] **I** PyPI holds the approved bytes:
   ```bash
-  curl -s https://pypi.org/pypi/xpint/0.1.0b6/json | python3 -c 'import json,sys
+  curl -fsSL "https://pypi.org/pypi/xpint/${version}/json" | .venv/bin/python -c 'import json,sys
   for u in json.load(sys.stdin)["urls"]: print(u["digests"]["sha256"], u["filename"])'
   ```
 - [ ] **I** Fresh install from PyPI per supported Python, outside any checkout,
   with no cache and no optional packages, then `tools/check_minimal_install.py`.
 - [ ] **M** The PyPI page renders the README and its links work logged out.
-- [ ] **M** Optional GitHub pre-release on `v0.1.0b6` with the CHANGELOG notes.
+- [ ] **M** Optional GitHub pre-release on `$tag` with the CHANGELOG notes.
 - [ ] **I** Record results in validation and reset this checklist for the next
   release.
 

@@ -45,6 +45,9 @@ them on the actual release commit; commands live in the
 | 0.1.0b5 | `36cee92` (tag `v0.1.0b5`) | hosted Ubuntu / 3.12.15, 3.13.16, 3.14.8 | 0.25.3 / locked | `publish.yml` run 39448707095, installed wheel: 1,077 passed per job; minimal install passed |
 | 0.1.0b5 | PyPI upload | macOS arm64 / 3.12.12, 3.13.14, 3.14.6 (free-threaded) | 0.25.3 / — | Fresh no-cache `pip install xpint==0.1.0b5` from PyPI outside any checkout; minimal install passed |
 | 0.1.0b6 | `d82e838` | macOS arm64 / 3.12.12, 3.13.14, 3.14.6 (free-threaded) | 0.25.3 / 2.5.2 | Installed wheel passed 1,297 tests with 93.30% coverage on each interpreter. All 19 standalone audit cases, Ruff, strict mypy, Twine and the minimal installation check passed. |
+| 0.1.0b6 | `0acd625` | hosted Ubuntu / 3.12, 3.13, 3.14 | 0.25.3 / locked | [CI run 49139256168](https://github.com/matthiasschabel/python-xpint/actions/runs/49139256168) passed on all three interpreters. |
+| 0.1.0b6 | `0acd625` (tag `v0.1.0b6`) | hosted Ubuntu / 3.12.16, 3.13.18, 3.14.10 | 0.25.3 / locked | [Publish run 49139592738](https://github.com/matthiasschabel/python-xpint/actions/runs/49139592738) passed 1,297 tests and the minimal installation check per interpreter. |
+| 0.1.0b6 | PyPI upload | macOS arm64 / 3.12.12, 3.13.14, 3.14.6 (free-threaded) | 0.25.3 / — | Fresh uncached installs of `xpint==0.1.0b6` from PyPI outside the checkout passed the minimal installation check. |
 
 The three local 0.1.0b6 builds of `d82e838` produced identical files. The
 package sources, metadata, README and license matched the release commit.
@@ -53,6 +56,14 @@ package sources, metadata, README and license matched the release commit.
 | --- | --- |
 | `xpint-0.1.0b6-py3-none-any.whl` | `e2fc062e793e74f625acdfeda2723970ebb1b92cb47eaeb90f3df987debae9cf` |
 | `xpint-0.1.0b6.tar.gz` | `855aa52b6d35d5ae0081ab86b29dbf6a715f259ea6c4d2a97306add78ea5781a` |
+
+The tag adds only the validation record to `d82e838`. Both files downloaded
+from [PyPI](https://pypi.org/project/xpint/0.1.0b6/) after publication on
+2026-12-13 at 17:41 UTC matched the approved workflow artifacts and local
+builds byte for byte. The [GitHub prerelease](https://github.com/matthiasschabel/python-xpint/releases/tag/v0.1.0b6)
+links to PyPI. The published README matched the repository, rendered locally
+with `readme_renderer`, and all its links worked without authentication.
+PyPI served a browser challenge during the direct page check.
 
 The three local 0.1.0b5 builds of `95c8613` produced identical artifacts:
 `xpint-0.1.0b5-py3-none-any.whl` SHA-256 `062cea4a3e64c3e9889dc3a6094148a1174ddd269d06d1bace19aa1c6fa531ba`,
